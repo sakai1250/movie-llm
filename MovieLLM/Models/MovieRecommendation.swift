@@ -1,6 +1,6 @@
 import Foundation
 
-/// LLM が返す映画のおすすめ1件。JSON スキーマ（`Prompts.recommendationSchema`）と同じ形。
+/// 映画のおすすめ1件。端末内モデルの出力（`GeneratedMovie`）から作り、ウォッチリストにも保存する。
 struct MovieRecommendation: Codable, Identifiable, Hashable, Sendable {
     let title: String
     let originalTitle: String
@@ -26,33 +26,16 @@ struct MovieRecommendation: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
-struct RecommendationResponse: Codable, Sendable {
+struct RecommendationResponse: Equatable, Sendable {
     let summary: String
     let recommendations: [MovieRecommendation]
-}
 
-extension RecommendationResponse {
-    /// モデルの出力テキストから結果を取り出す。
-    /// 構造化出力なら全体が JSON だが、念のため前後に余分な文字があっても最初の `{` から最後の `}` までを試す。
-    static func decode(from text: String) throws -> RecommendationResponse {
-        let decoder = JSONDecoder()
-        var decoded: RecommendationResponse?
-
-        if let data = text.data(using: .utf8) {
-            decoded = try? decoder.decode(RecommendationResponse.self, from: data)
-        }
-        if decoded == nil,
-           let start = text.firstIndex(of: "{"),
-           let end = text.lastIndex(of: "}"),
-           start < end,
-           let data = String(text[start...end]).data(using: .utf8) {
-            decoded = try? decoder.decode(RecommendationResponse.self, from: data)
-        }
-        guard let result = decoded else { throw ClaudeError.decoding }
-
-        // 同じ作品が重複したら先頭だけ残す。
+    /// タイトルが空のものと、同じ作品の重複（先頭だけ残す）を取り除く。
+    func deduplicated() -> RecommendationResponse {
         var seen = Set<String>()
-        let unique = result.recommendations.filter { seen.insert($0.id).inserted }
-        return RecommendationResponse(summary: result.summary, recommendations: unique)
+        let unique = recommendations.filter { movie in
+            !movie.title.trimmed.isEmpty && seen.insert(movie.id).inserted
+        }
+        return RecommendationResponse(summary: summary, recommendations: unique)
     }
 }

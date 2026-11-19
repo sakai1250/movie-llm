@@ -2,7 +2,7 @@ import SwiftUI
 
 struct DiscoverView: View {
     @ObservedObject var viewModel: DiscoverViewModel
-    @EnvironmentObject private var settings: SettingsStore
+    @EnvironmentObject private var status: LLMStatus
     @EnvironmentObject private var watchlist: WatchlistStore
 
     var body: some View {
@@ -88,10 +88,14 @@ struct DiscoverView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(viewModel.isLoading || !settings.hasAPIKey)
+            .disabled(viewModel.isLoading || !status.isAvailable)
 
-            if !settings.hasAPIKey {
-                Text("設定タブでAPIキーを入力すると使えます。")
+            if case let .unavailable(reason) = status.availability {
+                Text("\(reason.title)。\(reason.guidance)")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else if viewModel.isLoading {
+                Text("端末内のAIが考えています。10秒ほどかかることがあります。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -115,7 +119,7 @@ struct DiscoverView: View {
                 ForEach(response.recommendations) { movie in
                     RecommendationCard(movie: movie)
                 }
-                Text("AIの回答には誤りが含まれることがあります。公開年や配信状況は各サービスでご確認ください。")
+                Text("端末内の小さなAIが選んでいます。実在しない作品や誤った情報が混ざることがあるので、気になる作品は確かめてください。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

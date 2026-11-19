@@ -2,7 +2,7 @@ import SwiftUI
 
 struct ChatView: View {
     @ObservedObject var viewModel: ChatViewModel
-    @EnvironmentObject private var settings: SettingsStore
+    @EnvironmentObject private var status: LLMStatus
     @EnvironmentObject private var router: AppRouter
 
     @State private var draft = ""
@@ -12,10 +12,10 @@ struct ChatView: View {
 
     var body: some View {
         Group {
-            if settings.hasAPIKey {
-                conversation
+            if case let .unavailable(reason) = status.availability {
+                LLMUnavailableView(reason: reason)
             } else {
-                APIKeyMissingView()
+                conversation
             }
         }
         .navigationTitle("シネマ相談")
@@ -33,7 +33,7 @@ struct ChatView: View {
         }
         .onAppear(perform: consumePendingPrompt)
         .onChange(of: router.pendingPrompt) { _, _ in consumePendingPrompt() }
-        .onChange(of: settings.hasAPIKey) { _, _ in consumePendingPrompt() }
+        .onChange(of: status.isAvailable) { _, _ in consumePendingPrompt() }
     }
 
     // MARK: - 会話
@@ -82,7 +82,7 @@ struct ChatView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("映画のことなら何でも聞いてください")
                 .font(.headline)
-            Text("気分に合う作品探し、似た映画、ネタバレなしの見どころ紹介などをお手伝いします。")
+            Text("気分に合う作品探し、似た映画、ネタバレなしの見どころ紹介などをお手伝いします。会話はこの端末の中だけで処理されます。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             ForEach(Prompts.chatStarters, id: \.self) { starter in
@@ -137,7 +137,7 @@ struct ChatView: View {
     }
 
     private func consumePendingPrompt() {
-        guard settings.hasAPIKey, let prompt = router.pendingPrompt else { return }
+        guard status.isAvailable, let prompt = router.pendingPrompt else { return }
         if viewModel.send(prompt) {
             router.pendingPrompt = nil
         }
@@ -164,11 +164,6 @@ struct MessageBubble: View {
                 } else if !message.text.isEmpty {
                     Text(Markdown.attributed(message.text))
                         .textSelection(.enabled)
-                }
-                if let notice = message.notice {
-                    Text(notice)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 14)
@@ -206,20 +201,15 @@ struct ErrorBanner: View {
     }
 }
 
-/// API キーが未設定のときに、設定タブへ誘導する。
-struct APIKeyMissingView: View {
-    @EnvironmentObject private var router: AppRouter
+/// 端末内 AI が使えないときに、理由と対処を案内する。
+struct LLMUnavailableView: View {
+    let reason: LLMUnavailableReason
 
     var body: some View {
         ContentUnavailableView {
-            Label("APIキーが未設定です", systemImage: "key.fill")
+            Label(reason.title, systemImage: "sparkles")
         } description: {
-            Text("このアプリはあなた自身の Anthropic API キーで Claude を呼び出します。設定タブでキーを入力してください。")
-        } actions: {
-            Button("設定を開く") {
-                router.selectedTab = .settings
-            }
-            .buttonStyle(.borderedProminent)
+            Text(reason.guidance)
         }
     }
 }

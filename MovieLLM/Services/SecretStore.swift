@@ -2,11 +2,10 @@ import Foundation
 import Security
 
 enum SecretAccount: String, Sendable {
-    case anthropic = "anthropic-api-key"
     case tmdb = "tmdb-api-key"
 }
 
-/// API キーなどの秘密情報の保存先。
+/// TMDB の API キーなど、秘密情報の保存先。
 protocol SecretStore: Sendable {
     func read(_ account: SecretAccount) -> String?
     func write(_ value: String, for account: SecretAccount) throws

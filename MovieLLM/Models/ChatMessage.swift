@@ -10,25 +10,22 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
     let id: UUID
     let role: ChatRole
     var text: String
-    /// 回答が途中で止まったときなどの補足（assistant のみ）。
-    var notice: String?
 
-    init(id: UUID = UUID(), role: ChatRole, text: String, notice: String? = nil) {
+    init(id: UUID = UUID(), role: ChatRole, text: String) {
         self.id = id
         self.role = role
         self.text = text
-        self.notice = notice
     }
 }
 
-/// API に送る1ターン。
+/// 端末内モデルに渡す1ターン。
 struct ChatTurn: Equatable, Sendable {
     let role: ChatRole
     let text: String
 
-    /// 表示用メッセージ列を API 用ターン列に変換する。
+    /// 表示用メッセージ列をターン列に変換する。
     /// - 空のメッセージは捨てる
-    /// - 同じ役割が連続したら1つにまとめる（通信エラー後の再送で起こりうる）
+    /// - 同じ役割が連続したら1つにまとめる（エラー後の再送で起こりうる）
     /// - 先頭は必ず user にする
     static func build<S: Sequence>(from messages: S) -> [ChatTurn] where S.Element == ChatMessage {
         var turns: [ChatTurn] = []

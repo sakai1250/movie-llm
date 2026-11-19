@@ -3,6 +3,8 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject private var container: AppContainer
     @EnvironmentObject private var router: AppRouter
+    @EnvironmentObject private var status: LLMStatus
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView(selection: $router.selectedTab) {
@@ -29,6 +31,10 @@ struct RootView: View {
             }
             .tabItem { Label("設定", systemImage: "gearshape.fill") }
             .tag(AppTab.settings)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // 設定アプリで Apple Intelligence をオンにして戻ったときなどに、状態を取り直す。
+            if phase == .active { status.refresh() }
         }
     }
 }

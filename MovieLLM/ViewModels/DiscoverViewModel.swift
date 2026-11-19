@@ -49,13 +49,11 @@ final class DiscoverViewModel: ObservableObject {
     @Published var note = ""
     @Published private(set) var phase: DiscoverPhase = .idle
 
-    private let client: ClaudeServicing
-    private let settings: SettingsStore
+    private let llm: LocalLLM
     private var searchTask: Task<Void, Never>?
 
-    init(client: ClaudeServicing, settings: SettingsStore) {
-        self.client = client
-        self.settings = settings
+    init(llm: LocalLLM) {
+        self.llm = llm
     }
 
     var isLoading: Bool {
@@ -82,27 +80,13 @@ final class DiscoverViewModel: ObservableObject {
             note: note,
             excluding: titles
         )
-        let request = ClaudeRequest(
-            model: settings.model,
-            system: Prompts.discoverSystem,
-            turns: [ChatTurn(role: .user, text: prompt)],
-            maxTokens: 8000,
-            effort: .medium,
-            jsonSchema: Prompts.recommendationSchema
-        )
-
-        let client = self.client
+        let llm = self.llm
         searchTask = Task { [weak self] in
             do {
-                let completion = try await client.complete(request)
-                guard let self else { return }
-                if completion.stopReason == "refusal" {
-                    self.phase = .failed("安全上の理由で回答できませんでした。条件を変えてお試しください。")
-                    return
-                }
-                let response = try RecommendationResponse.decode(from: completion.text)
-                self.phase = response.recommendations.isEmpty
-                    ? .failed("おすすめが見つかりませんでした。条件を変えてお試しください。")
+                let response = try await llm.recommend(system: Prompts.discoverSystem, prompt: prompt)
+                    .deduplicated()
+                self?.phase = response.recommendations.isEmpty
+                    ? .failed("おすすめを作れませんでした。条件を変えて、もう一度お試しください。")
                     : .loaded(response)
             } catch {
                 guard !Task.isCancelled else { return }

@@ -11,6 +11,7 @@ struct MovieLLMApp: App {
                 .environmentObject(container.settings)
                 .environmentObject(container.watchlist)
                 .environmentObject(container.router)
+                .environmentObject(container.llmStatus)
         }
     }
 }

@@ -6,13 +6,14 @@ final class ChatViewModel: ObservableObject {
     @Published private(set) var isStreaming = false
     @Published private(set) var errorMessage: String?
 
-    private let client: ClaudeServicing
-    private let settings: SettingsStore
+    /// プロンプトに入れる会話の文字数の上限。端末内モデルの文脈からあふれたら、次の（短い）値でやり直す。
+    static let historyBudgets = [1800, 600]
+
+    private let llm: LocalLLM
     private var streamTask: Task<Void, Never>?
 
-    init(client: ClaudeServicing, settings: SettingsStore) {
-        self.client = client
-        self.settings = settings
+    init(llm: LocalLLM) {
+        self.llm = llm
     }
 
     /// 質問を送って、返答のストリーミングを始める。送れなかったら false。
@@ -27,16 +28,9 @@ final class ChatViewModel: ObservableObject {
         messages.append(reply)
         isStreaming = true
 
-        let request = ClaudeRequest(
-            model: settings.model,
-            system: Prompts.chatSystem,
-            turns: ChatTurn.build(from: messages.dropLast()),
-            maxTokens: 8000,
-            effort: .low
-        )
-        let events = client.stream(request)
+        let history = ChatTurn.build(from: messages.dropLast())
         streamTask = Task { [weak self] in
-            await self?.consume(events, replyID: reply.id)
+            await self?.consume(history: history, replyID: reply.id)
         }
         return true
     }
@@ -45,7 +39,7 @@ final class ChatViewModel: ObservableObject {
         streamTask?.cancel()
     }
 
-    /// 直前の質問をもう一度送る（通信エラーのあとなど）。
+    /// 直前の質問をもう一度送る（エラーのあとなど）。
     func retry() {
         guard !isStreaming, let index = messages.lastIndex(where: { $0.role == .user }) else { return }
         let text = messages[index].text
@@ -63,28 +57,29 @@ final class ChatViewModel: ObservableObject {
 
     // MARK: - ストリームの受け取り
 
-    private func consume(_ events: AsyncThrowingStream<ClaudeStreamEvent, Error>, replyID: UUID) async {
+    private func consume(history: [ChatTurn], replyID: UUID) async {
         defer {
             isStreaming = false
             streamTask = nil
             removeReplyIfEmpty(replyID)
         }
-        do {
-            for try await event in events {
-                switch event {
-                case let .text(chunk):
-                    update(replyID) { $0.text += chunk }
-                case let .stop(reason):
-                    if let notice = Self.notice(forStopReason: reason) {
-                        update(replyID) { $0.notice = notice }
-                    }
-                case let .failure(message):
-                    errorMessage = ClaudeError.stream(message).localizedDescription
+
+        for (index, budget) in Self.historyBudgets.enumerated() {
+            let prompt = PromptBuilder.chatPrompt(history: history, maxCharacters: budget)
+            let isLastChance = index == Self.historyBudgets.count - 1
+            do {
+                for try await snapshot in llm.streamChat(system: Prompts.chatSystem, prompt: prompt) {
+                    update(replyID) { $0.text = snapshot }
                 }
-            }
-        } catch {
-            if !Task.isCancelled {
-                errorMessage = error.localizedDescription
+                return
+            } catch LLMError.contextTooLong where !isLastChance {
+                // 履歴を減らして、最初からやり直す。
+                update(replyID) { $0.text = "" }
+            } catch {
+                if !Task.isCancelled {
+                    errorMessage = error.localizedDescription
+                }
+                return
             }
         }
     }
@@ -96,20 +91,8 @@ final class ChatViewModel: ObservableObject {
 
     private func removeReplyIfEmpty(_ id: UUID) {
         guard let index = messages.firstIndex(where: { $0.id == id }),
-              messages[index].text.trimmed.isEmpty,
-              messages[index].notice == nil
+              messages[index].text.trimmed.isEmpty
         else { return }
         messages.remove(at: index)
-    }
-
-    static func notice(forStopReason reason: String) -> String? {
-        switch reason {
-        case "refusal":
-            return "安全上の理由で、この質問には回答できませんでした。言い方を変えてお試しください。"
-        case "max_tokens":
-            return "回答が長くなったため、途中で終了しました。「続けて」と送ると続きを聞けます。"
-        default:
-            return nil
-        }
     }
 }
