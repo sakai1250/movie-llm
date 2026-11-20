@@ -9,6 +9,8 @@ final class AppContainer: ObservableObject {
     init() {
         let llm = AppleIntelligenceLLM()
         self.llmStatus = LLMStatus(llm: llm)
-        self.extract = ExtractViewModel(llm: llm, fetcher: YouTubeTranscriptService())
+        self.extract = ExtractViewModel(
+            llm: llm, youtube: YouTubeTranscriptService(), web: WebPageService(), speech: SpeechMediaTranscriber()
+        )
     }
 }

@@ -1,25 +1,5 @@
 import Foundation
 
-enum TranscriptError: LocalizedError, Equatable {
-    case unplayable(String)
-    case noCaptions
-    case network(String)
-    case malformed
-
-    var errorDescription: String? {
-        switch self {
-        case let .unplayable(reason):
-            return "この動画の情報を取得できませんでした（\(reason)）。"
-        case .noCaptions:
-            return "この動画には字幕がありません。字幕のテキストを自分で貼り付けてください。"
-        case let .network(message):
-            return "字幕の取得に失敗しました（\(message)）。通信を確認するか、字幕のテキストを貼り付けてください。"
-        case .malformed:
-            return "字幕の形式を読み取れませんでした。字幕のテキストを貼り付けてください。"
-        }
-    }
-}
-
 protocol TranscriptFetching {
     func transcript(videoID: String) async throws -> Transcript
 }
@@ -40,16 +20,16 @@ struct YouTubeTranscriptService: TranscriptFetching {
     func transcript(videoID: String) async throws -> Transcript {
         let player = try await fetchPlayer(videoID: videoID)
         if let status = player.playabilityStatus?.status, status != "OK" {
-            throw TranscriptError.unplayable(player.playabilityStatus?.reason ?? status)
+            throw SourceError.unplayable(player.playabilityStatus?.reason ?? status)
         }
         let tracks = player.captions?.playerCaptionsTracklistRenderer?.captionTracks ?? []
         guard let track = Self.chooseTrack(tracks, preferredLanguages: preferredLanguages),
               let url = URL(string: track.baseUrl)
-        else { throw TranscriptError.noCaptions }
+        else { throw SourceError.noCaptions }
 
         let data = try await get(url)
         let segments = CaptionParser.segments(fromXML: data)
-        guard !segments.isEmpty else { throw TranscriptError.noCaptions }
+        guard !segments.isEmpty else { throw SourceError.noCaptions }
         return Transcript(title: player.videoDetails?.title, languageCode: track.languageCode, segments: segments)
     }
 
@@ -85,7 +65,7 @@ struct YouTubeTranscriptService: TranscriptFetching {
         do {
             return try JSONDecoder().decode(PlayerResponse.self, from: data)
         } catch {
-            throw TranscriptError.malformed
+            throw SourceError.malformed
         }
     }
 
@@ -97,15 +77,15 @@ struct YouTubeTranscriptService: TranscriptFetching {
         do {
             let (data, response) = try await session.data(for: request)
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                throw TranscriptError.network("HTTP \(http.statusCode)")
+                throw SourceError.network("HTTP \(http.statusCode)")
             }
             return data
-        } catch let error as TranscriptError {
+        } catch let error as SourceError {
             throw error
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw TranscriptError.network(error.localizedDescription)
+            throw SourceError.network(error.localizedDescription)
         }
     }
 }

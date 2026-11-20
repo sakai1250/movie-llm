@@ -55,3 +55,18 @@ enum YouTubeURL {
         value.count == 11 && value.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
     }
 }
+
+/// YouTube 以外の、Web ページとして読む URL。
+enum WebURL {
+    /// http(s) の URL を返す。「example.com/recipe」のようにスキームがなくても、ドメインらしければ補う。
+    static func url(from input: String) -> URL? {
+        let text = input.trimmed
+        guard !text.isEmpty, !text.contains(where: \.isWhitespace) else { return nil }
+        let withScheme = text.contains("://") ? text : "https://" + text
+        guard let components = URLComponents(string: withScheme),
+              let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = components.host, host.contains("."), !host.hasSuffix(".")
+        else { return nil }
+        return components.url
+    }
+}

@@ -84,14 +84,14 @@ final class YouTubeTranscriptServiceTests: XCTestCase {
         StubURLProtocol.handler = { request in
             (StubURLProtocol.response(url: request.url!), self.playerJSON(tracks: []))
         }
-        await assertThrows(TranscriptError.noCaptions) { _ = try await self.service().transcript(videoID: "dQw4w9WgXcQ") }
+        await assertThrows(SourceError.noCaptions) { _ = try await self.service().transcript(videoID: "dQw4w9WgXcQ") }
     }
 
     func testUnplayableVideoReportsTheReason() async {
         StubURLProtocol.handler = { request in
             (StubURLProtocol.response(url: request.url!), self.playerJSON(status: "LOGIN_REQUIRED", reason: "非公開の動画です"))
         }
-        await assertThrows(TranscriptError.unplayable("非公開の動画です")) {
+        await assertThrows(SourceError.unplayable("非公開の動画です")) {
             _ = try await self.service().transcript(videoID: "dQw4w9WgXcQ")
         }
     }
@@ -106,37 +106,40 @@ final class YouTubeTranscriptServiceTests: XCTestCase {
             }
             return (StubURLProtocol.response(url: url), Data("<timedtext/>".utf8))
         }
-        await assertThrows(TranscriptError.noCaptions) { _ = try await self.service().transcript(videoID: "dQw4w9WgXcQ") }
+        await assertThrows(SourceError.noCaptions) { _ = try await self.service().transcript(videoID: "dQw4w9WgXcQ") }
     }
 
     func testHTTPErrorBecomesNetworkError() async {
         StubURLProtocol.handler = { request in
             (StubURLProtocol.response(url: request.url!, status: 429), Data())
         }
-        await assertThrows(TranscriptError.network("HTTP 429")) { _ = try await self.service().transcript(videoID: "dQw4w9WgXcQ") }
+        await assertThrows(SourceError.network("HTTP 429")) { _ = try await self.service().transcript(videoID: "dQw4w9WgXcQ") }
     }
 
     func testGarbageResponseIsMalformed() async {
         StubURLProtocol.handler = { request in
             (StubURLProtocol.response(url: request.url!), Data("<html>".utf8))
         }
-        await assertThrows(TranscriptError.malformed) { _ = try await self.service().transcript(videoID: "dQw4w9WgXcQ") }
+        await assertThrows(SourceError.malformed) { _ = try await self.service().transcript(videoID: "dQw4w9WgXcQ") }
     }
 
     func testEveryErrorHasAMessage() {
-        let errors: [TranscriptError] = [.unplayable("x"), .noCaptions, .network("x"), .malformed]
+        let errors: [SourceError] = [
+            .unplayable("x"), .noCaptions, .network("x"), .malformed, .notHTML, .emptyPage, .unsupportedFile, .noAudio,
+            .noSpeech, .speechUnavailable, .speechLanguageUnsupported, .speechFailed("x"),
+        ]
         for error in errors { XCTAssertFalse((error.errorDescription ?? "").isEmpty) }
     }
 
     private func assertThrows(
-        _ expected: TranscriptError, file: StaticString = #filePath, line: UInt = #line,
+        _ expected: SourceError, file: StaticString = #filePath, line: UInt = #line,
         _ body: () async throws -> Void
     ) async {
         do {
             try await body()
             XCTFail("エラーになるはずでした", file: file, line: line)
         } catch {
-            XCTAssertEqual(error as? TranscriptError, expected, file: file, line: line)
+            XCTAssertEqual(error as? SourceError, expected, file: file, line: line)
         }
     }
 }

@@ -11,7 +11,7 @@ struct ExtractView: View {
                 if case let .unavailable(reason) = status.availability {
                     UnavailableBanner(reason: reason)
                 }
-                sourceSection
+                SourceInputView(viewModel: viewModel, focused: $focused)
                 instructionSection
                 runSection
                 ExtractResultView(viewModel: viewModel)
@@ -21,41 +21,6 @@ struct ExtractView: View {
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("動画ぬき出し")
         .onAppear { status.refresh() }
-    }
-
-    // MARK: - 動画
-
-    private var sourceSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("動画").font(.headline)
-            HStack {
-                TextField("YouTube の URL", text: $viewModel.urlText)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .focused($focused)
-                    .textFieldStyle(.roundedBorder)
-                PasteButton(payloadType: String.self) { strings in
-                    if let text = strings.first { viewModel.urlText = text.trimmed }
-                }
-                .labelStyle(.iconOnly)
-                .buttonBorderShape(.capsule)
-            }
-            DisclosureGroup("字幕のテキストを自分で貼り付ける", isExpanded: $viewModel.showPasteField) {
-                VStack(alignment: .leading, spacing: 6) {
-                    TextEditor(text: $viewModel.pastedText)
-                        .frame(minHeight: 120, maxHeight: 200)
-                        .padding(4)
-                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
-                        .focused($focused)
-                    Text("ここに入れると、URL より優先して使います。字幕がない動画や、取得に失敗したときに使えます。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.top, 6)
-            }
-            .font(.subheadline)
-        }
     }
 
     // MARK: - 指示

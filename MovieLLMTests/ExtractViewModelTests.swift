@@ -5,11 +5,14 @@ import XCTest
 final class ExtractViewModelTests: XCTestCase {
     private let videoURL = "https://youtu.be/dQw4w9WgXcQ"
 
+    private let web = FakeWebFetcher()
+    private let speech = FakeSpeech()
+
     private func makeViewModel(
         llm: FakeLLM = FakeLLM(),
         transcript: Result<Transcript, Error> = .success(Transcript(title: "カレー", segments: ["玉ねぎを切る"]))
     ) -> ExtractViewModel {
-        ExtractViewModel(llm: llm, fetcher: FakeFetcher(result: transcript))
+        ExtractViewModel(llm: llm, youtube: FakeFetcher(result: transcript), web: web, speech: speech)
     }
 
     func testCannotStartWithoutSourceOrInstruction() {
@@ -40,14 +43,14 @@ final class ExtractViewModelTests: XCTestCase {
 
         XCTAssertEqual(vm.phase, .done)
         XCTAssertEqual(vm.result, "【材料】\n・玉ねぎ")
-        XCTAssertEqual(vm.videoTitle, "カレー")
+        XCTAssertEqual(vm.sourceTitle, "カレー")
         XCTAssertFalse(vm.isRunning)
     }
 
     func testPastedTranscriptWinsOverTheURLAndSkipsFetching() async {
         let llm = FakeLLM()
         llm.streamHandler = { _ in ["完了"] }
-        let vm = makeViewModel(llm: llm, transcript: .failure(TranscriptError.noCaptions))
+        let vm = makeViewModel(llm: llm, transcript: .failure(SourceError.noCaptions))
         vm.urlText = videoURL
         vm.pastedText = "貼り付けた字幕"
 
@@ -59,14 +62,14 @@ final class ExtractViewModelTests: XCTestCase {
     }
 
     func testFetchFailureShowsMessageAndOpensThePasteField() async {
-        let vm = makeViewModel(transcript: .failure(TranscriptError.noCaptions))
+        let vm = makeViewModel(transcript: .failure(SourceError.noCaptions))
         vm.urlText = videoURL
         XCTAssertFalse(vm.showPasteField)
 
         vm.start()
         await waitUntil { if case .failed = vm.phase { return true } else { return false } }
 
-        XCTAssertEqual(vm.phase, .failed(TranscriptError.noCaptions.errorDescription!))
+        XCTAssertEqual(vm.phase, .failed(SourceError.noCaptions.errorDescription!))
         XCTAssertTrue(vm.showPasteField)
         XCTAssertTrue(vm.result.isEmpty)
     }
@@ -110,6 +113,78 @@ final class ExtractViewModelTests: XCTestCase {
         await waitUntil { !vm.isRunning }
         XCTAssertEqual(vm.phase, .idle)
         XCTAssertTrue(vm.result.isEmpty)
+    }
+
+    // MARK: - 入力元の振り分け
+
+    func testSourceFollowsTheInput() {
+        let vm = makeViewModel()
+        XCTAssertNil(vm.source)
+
+        vm.urlText = "https://example.com/recipe/1"
+        XCTAssertEqual(vm.source, .web(URL(string: "https://example.com/recipe/1")!))
+
+        vm.urlText = videoURL
+        XCTAssertEqual(vm.source, .youtube("dQw4w9WgXcQ"))
+
+        let file = URL(fileURLWithPath: "/tmp/does-not-matter.mp4")
+        vm.attach(file: file, displayName: "料理.mp4")
+        XCTAssertEqual(vm.source, .file(file))
+        XCTAssertEqual(vm.attachedFileName, "料理.mp4")
+        XCTAssertEqual(vm.urlText, "", "ファイルを選ぶと URL の入力は消える")
+
+        vm.pastedText = "貼り付け"
+        XCTAssertEqual(vm.source, .pasted("貼り付け"))
+    }
+
+    func testRemovingTheFileFallsBackToTheURL() {
+        let vm = makeViewModel()
+        vm.attach(file: URL(fileURLWithPath: "/tmp/a.mp4"), displayName: "a.mp4")
+        vm.removeFile()
+        XCTAssertNil(vm.source)
+        XCTAssertNil(vm.attachedFileName)
+    }
+
+    func testWebPageURLIsFetchedAsAPage() async {
+        let llm = FakeLLM()
+        llm.streamHandler = { _ in ["完了"] }
+        web.result = .success(Transcript(title: "ハンバーグの作り方", segments: ["ひき肉を捏ねる"]))
+        let vm = makeViewModel(llm: llm)
+        vm.urlText = "https://example.com/hamburg"
+
+        vm.start()
+        await waitUntil { vm.phase == .done }
+
+        XCTAssertEqual(web.requested, [URL(string: "https://example.com/hamburg")!])
+        XCTAssertEqual(vm.sourceTitle, "ハンバーグの作り方")
+        XCTAssertTrue(llm.streamPrompts[0].contains("ひき肉を捏ねる"))
+    }
+
+    func testFileIsTranscribedBySpeechRecognition() async {
+        let llm = FakeLLM()
+        llm.streamHandler = { _ in ["完了"] }
+        let vm = makeViewModel(llm: llm)
+        let file = URL(fileURLWithPath: "/tmp/cooking.mp4")
+        vm.attach(file: file, displayName: "cooking.mp4")
+
+        vm.start()
+        await waitUntil { vm.phase == .done }
+
+        XCTAssertEqual(speech.requested, [file])
+        XCTAssertTrue(llm.streamPrompts[0].contains("文字起こしの結果"))
+        XCTAssertTrue(web.requested.isEmpty)
+    }
+
+    func testSpeechFailureShowsMessageAndOpensThePasteField() async {
+        speech.result = .failure(SourceError.noAudio)
+        let vm = makeViewModel()
+        vm.attach(file: URL(fileURLWithPath: "/tmp/silent.mp4"), displayName: "silent.mp4")
+
+        vm.start()
+        await waitUntil { if case .failed = vm.phase { return true } else { return false } }
+
+        XCTAssertEqual(vm.phase, .failed(SourceError.noAudio.errorDescription!))
+        XCTAssertTrue(vm.showPasteField)
     }
 
     func testApplyingAPresetReplacesTheInstruction() {

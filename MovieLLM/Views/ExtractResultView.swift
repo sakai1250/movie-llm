@@ -23,7 +23,7 @@ struct ExtractResultView: View {
                 }
                 .labelStyle(.iconOnly)
 
-                if let title = viewModel.videoTitle {
+                if let title = viewModel.sourceTitle {
                     Text(title).font(.footnote).foregroundStyle(.secondary)
                 }
                 Text(Markdown.attributed(viewModel.result))
@@ -32,7 +32,7 @@ struct ExtractResultView: View {
                     .padding()
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
 
-                Text("端末内のAIが字幕から取り出しています。分量や手順は、元の動画でも確かめてください。")
+                Text("端末内のAIが元の文章から取り出しています。分量や手順は、元の動画やページでも確かめてください。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

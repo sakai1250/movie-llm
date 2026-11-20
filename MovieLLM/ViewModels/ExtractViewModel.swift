@@ -4,11 +4,20 @@ import Foundation
 final class ExtractViewModel: ObservableObject {
     enum Phase: Equatable {
         case idle
-        case fetching
+        /// 元の文章を用意している（字幕・ページ・音声認識）。文言は入力元によって変わる
+        case loading(String)
         case reading(current: Int, total: Int)
         case composing
         case done
         case failed(String)
+    }
+
+    /// 何から文章を用意するか。貼り付け → ファイル → URL の順に優先する。
+    enum Source: Equatable {
+        case pasted(String)
+        case file(URL)
+        case youtube(String)
+        case web(URL)
     }
 
     @Published var urlText = ""
@@ -18,37 +27,47 @@ final class ExtractViewModel: ObservableObject {
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var result = ""
-    @Published private(set) var videoTitle: String?
+    @Published private(set) var sourceTitle: String?
+    @Published private(set) var attachedFileName: String?
 
+    private var attachedFile: URL?
     private let llm: LocalLLM
-    private let fetcher: TranscriptFetching
+    private let youtube: TranscriptFetching
+    private let web: WebPageFetching
+    private let speech: MediaTranscribing
     private var task: Task<Void, Never>?
 
-    init(llm: LocalLLM, fetcher: TranscriptFetching) {
+    init(llm: LocalLLM, youtube: TranscriptFetching, web: WebPageFetching, speech: MediaTranscribing) {
         self.llm = llm
-        self.fetcher = fetcher
+        self.youtube = youtube
+        self.web = web
+        self.speech = speech
     }
+
+    // MARK: - 入力
+
+    var source: Source? {
+        let pasted = pastedText.trimmed
+        if !pasted.isEmpty { return .pasted(pasted) }
+        if let attachedFile { return .file(attachedFile) }
+        if let id = YouTubeURL.videoID(from: urlText) { return .youtube(id) }
+        if let url = WebURL.url(from: urlText) { return .web(url) }
+        return nil
+    }
+
+    var canStart: Bool { !isRunning && source != nil && !instruction.trimmed.isEmpty }
 
     var isRunning: Bool {
         switch phase {
-        case .fetching, .reading, .composing: return true
+        case .loading, .reading, .composing: return true
         case .idle, .done, .failed: return false
         }
     }
 
-    /// 貼り付けた字幕があればそれを使い、なければ URL から取る。
-    var hasSource: Bool {
-        !pastedText.trimmed.isEmpty || YouTubeURL.videoID(from: urlText) != nil
-    }
-
-    var canStart: Bool {
-        !isRunning && hasSource && !instruction.trimmed.isEmpty
-    }
-
     var progressText: String? {
         switch phase {
-        case .fetching: return "字幕を取得しています…"
-        case let .reading(current, total): return "字幕を読んでいます（\(current)/\(total)）…"
+        case let .loading(message): return message
+        case let .reading(current, total): return "文章を読んでいます（\(current)/\(total)）…"
         case .composing: return "結果をまとめています…"
         case .idle, .done, .failed: return nil
         }
@@ -57,6 +76,22 @@ final class ExtractViewModel: ObservableObject {
     func apply(_ preset: ExtractionPreset) {
         instruction = preset.instruction
     }
+
+    /// 選んだ動画・音声ファイルを取り込む。URL の入力は消す（ファイルが優先されるため）。
+    func attach(file: URL, displayName: String) {
+        removeFile()
+        attachedFile = file
+        attachedFileName = displayName
+        urlText = ""
+    }
+
+    func removeFile() {
+        if let attachedFile { ImportedFiles.remove(attachedFile) }
+        attachedFile = nil
+        attachedFileName = nil
+    }
+
+    // MARK: - 実行
 
     func start() {
         guard canStart else { return }
@@ -71,7 +106,7 @@ final class ExtractViewModel: ObservableObject {
 
     private func run() async {
         result = ""
-        videoTitle = nil
+        sourceTitle = nil
 
         if case let .unavailable(reason) = llm.availability {
             phase = .failed(LLMError.unavailable(reason).errorDescription ?? reason.title)
@@ -80,7 +115,7 @@ final class ExtractViewModel: ObservableObject {
 
         do {
             let transcript = try await loadTranscript()
-            videoTitle = transcript.title
+            sourceTitle = transcript.title
             let extractor = Extractor(llm: llm)
             let text = try await extractor.extract(
                 from: transcript,
@@ -97,19 +132,28 @@ final class ExtractViewModel: ObservableObject {
             phase = .done
         } catch is CancellationError {
             phase = .idle
-        } catch let error as TranscriptError {
+        } catch let error as SourceError {
             showPasteField = true
-            phase = .failed(error.errorDescription ?? "字幕を取得できませんでした。")
+            phase = .failed(error.errorDescription ?? "文章を用意できませんでした。")
         } catch {
             phase = .failed(error.localizedDescription)
         }
     }
 
     private func loadTranscript() async throws -> Transcript {
-        let pasted = pastedText.trimmed
-        if !pasted.isEmpty { return Transcript(pasted: pasted) }
-        guard let videoID = YouTubeURL.videoID(from: urlText) else { throw TranscriptError.unplayable("URL が正しくありません") }
-        phase = .fetching
-        return try await fetcher.transcript(videoID: videoID)
+        guard let source else { throw SourceError.malformed }
+        switch source {
+        case let .pasted(text):
+            return Transcript(pasted: text)
+        case let .youtube(id):
+            phase = .loading("字幕を取得しています…")
+            return try await youtube.transcript(videoID: id)
+        case let .web(url):
+            phase = .loading("ページを読み込んでいます…")
+            return try await web.page(url: url)
+        case let .file(url):
+            phase = .loading("音声を文字に起こしています（初回は音声認識の準備で時間がかかります）…")
+            return try await speech.transcribe(fileURL: url)
+        }
     }
 }
