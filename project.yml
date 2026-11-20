@@ -34,7 +34,7 @@ targets:
     info:
       path: MovieLLM/Info.plist
       properties:
-        CFBundleDisplayName: シネマ相談
+        CFBundleDisplayName: 動画ぬき出し
         CFBundleDevelopmentRegion: ja
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)

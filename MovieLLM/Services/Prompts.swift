@@ -1,62 +1,83 @@
 import Foundation
 
-/// 端末内モデルは小さいので、指示は短く具体的にする。
-enum Prompts {
-    // MARK: - チャット
+/// 「何を取り出すか」のひな形。選ぶと指示の欄に入り、あとから自由に書き換えられる。
+struct ExtractionPreset: Identifiable, Equatable {
+    let title: String
+    let instruction: String
+    var id: String { title }
 
-    static let chatSystem = """
-    あなたは映画に詳しいコンシェルジュ「シネマ」です。日本語で、短く親しみやすく答えます。
-    - 作品名は『』で囲み、公開年と、観たくなる理由を1文添えます。
-    - 求められない限り、ネタバレはしません。
-    - 自信のない作品名・公開年・出演者は挙げません。知らないときは「分かりません」と答えます。
-    - 映画と関係のない質問には、短く答えて映画の話題に戻します。
-    """
-
-    static let chatStarters: [String] = [
-        "今夜、気分転換になる映画を教えて",
-        "『インセプション』みたいな映画はある？",
-        "ネタバレなしで『ショーシャンクの空に』の見どころを教えて",
-        "デートで観るのにちょうどいい映画は？",
+    static let all: [ExtractionPreset] = [
+        ExtractionPreset(
+            title: "レシピ",
+            instruction: "レシピとして、材料（分量つき）、作り方の手順、コツ・注意点だけを抜き出して。感想や雑談、家族の反応、あいさつ、宣伝は入れないで。"
+        ),
+        ExtractionPreset(
+            title: "要点",
+            instruction: "動画の要点だけを箇条書きでまとめて。あいさつ、雑談、宣伝、チャンネル登録のお願いは除いて。"
+        ),
+        ExtractionPreset(
+            title: "手順",
+            instruction: "必要なものと、作業の手順を順番に抜き出して。つまずきやすい点や注意点があれば添えて。雑談や宣伝は除いて。"
+        ),
+        ExtractionPreset(
+            title: "数字・固有名詞",
+            instruction: "出てきた数字（金額・数量・日付など）と、固有名詞（人・商品・場所）だけを一覧にして。"
+        ),
     ]
+}
 
-    // MARK: - おすすめ
-
-    static let discoverSystem = """
-    あなたは映画コンシェルジュです。ユーザーの条件に合う映画を選びます。
-    - 実在し、内容をよく知っている作品だけを選びます。
-    - 邦題と原題を書きます。
-    - 理由はネタバレなしで2文以内にします。
-    - 「除外する作品」は選びません。
+enum Prompts {
+    static let system = """
+    あなたは、動画の字幕から、ユーザーが欲しい情報だけを取り出すアシスタントです。
+    - 字幕に書かれていることだけを使う。推測や知識で付け足さない。
+    - 指示と関係ない部分は入れない。雑談、あいさつ、感想、家族や出演者の反応（「美味しい！」「夫が作ってくれました」など）、宣伝、チャンネル登録のお願いは捨てる。
+    - 字幕は音声認識なので誤変換がある。文脈から明らかなものは直して書く。
+    - 日本語で、短く書く。見出しは【】で囲み、箇条書きは「・」、順番のあるものは「1.」を使う。Markdown の見出し（#）は使わない。
     """
 
-    /// 除外リストに入れる作品数の上限（端末内モデルの文脈は短いので増やしすぎない）。
-    static let maxExcludedTitles = 15
+    /// 字幕が短く、1回で済む場合のプロンプト。
+    static func single(instruction: String, transcript: String) -> String {
+        """
+        指示: \(instruction)
 
-    static func discoverUserPrompt(
-        mood: String?,
-        genres: [String],
-        runtimeLimit: String?,
-        note: String,
-        excluding titles: [String]
-    ) -> String {
-        var lines = ["次の条件で、いま観るのにおすすめの映画を5本選んでください。"]
-        lines.append("- 今の気分: \(mood ?? "指定なし")")
-        lines.append("- 好きなジャンル: \(genres.isEmpty ? "指定なし" : genres.joined(separator: "、"))")
-        lines.append("- 上映時間: \(runtimeLimit ?? "指定なし")")
-        let trimmedNote = String(note.trimmed.prefix(200))
-        if !trimmedNote.isEmpty {
-            lines.append("- 補足: \(trimmedNote)")
-        }
-        let excluded = Array(titles.prefix(maxExcludedTitles))
-        if !excluded.isEmpty {
-            lines.append("- 除外する作品（すでにリストにあるもの）: \(excluded.joined(separator: "、"))")
-        }
-        return lines.joined(separator: "\n")
+        字幕:
+        \(transcript)
+        """
     }
 
-    // MARK: - 個別の作品について聞く
+    /// 長い字幕を分けて読むときの、1区間ぶんのプロンプト。
+    static func section(instruction: String, transcript: String, index: Int, total: Int) -> String {
+        """
+        指示: \(instruction)
 
-    static func askAbout(_ movie: MovieRecommendation) -> String {
-        "『\(movie.title)』（\(movie.year)年）について、ネタバレなしで見どころと、どんな人に向いているかを教えてください。"
+        次は字幕の一部（\(index)/\(total)）です。この部分から、指示に関係する情報だけを、省略せず箇条書きのメモにしてください。関係する情報がなければ「なし」とだけ書いてください。
+
+        字幕:
+        \(transcript)
+        """
+    }
+
+    /// 区間ごとのメモを1つにまとめ直す（メモが長いとき）。
+    static func merge(instruction: String, notes: String) -> String {
+        """
+        指示: \(instruction)
+
+        次は動画を区間ごとに読んだメモです。重複をなくし、情報を落とさずに、1つのメモにまとめ直してください。
+
+        メモ:
+        \(notes)
+        """
+    }
+
+    /// メモから、ユーザーに見せる最終の形を作る。
+    static func compose(instruction: String, notes: String) -> String {
+        """
+        指示: \(instruction)
+
+        次は動画を区間ごとに読んだメモです。重複をなくし、動画で出てきた順番を保って、指示どおりの形に整えてください。
+
+        メモ:
+        \(notes)
+        """
     }
 }

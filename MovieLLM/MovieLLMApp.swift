@@ -8,9 +8,6 @@ struct MovieLLMApp: App {
         WindowGroup {
             RootView()
                 .environmentObject(container)
-                .environmentObject(container.settings)
-                .environmentObject(container.watchlist)
-                .environmentObject(container.router)
                 .environmentObject(container.llmStatus)
         }
     }

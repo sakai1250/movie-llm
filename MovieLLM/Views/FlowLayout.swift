@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 子ビューを左から右へ並べ、幅に収まらなくなったら折り返す。ジャンルのチップ表示に使う。
+/// 子ビューを左から右へ並べ、幅に収まらなくなったら折り返す。指示のひな形（チップ）の表示に使う。
 struct FlowLayout: Layout {
     var spacing: CGFloat = 8
 
@@ -65,19 +65,5 @@ struct ChipButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-/// 表示専用の小さなタグ。
-struct TagLabel: View {
-    let title: String
-
-    var body: some View {
-        Text(title)
-            .font(.caption)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(Color(.tertiarySystemBackground), in: Capsule())
-            .overlay(Capsule().stroke(Color(.separator), lineWidth: 0.5))
     }
 }

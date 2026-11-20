@@ -58,7 +58,7 @@ enum LLMError: LocalizedError, Equatable {
         case let .unavailable(reason):
             return "\(reason.title)。\(reason.guidance)"
         case .contextTooLong:
-            return "会話が長くなりすぎました。右上の「新しい会話」で切り替えてください。"
+            return "字幕が長すぎて、端末内AIが一度に扱える量を超えました。字幕を短くしてお試しください。"
         case .guardrail:
             return "端末内AIの安全フィルタにより、この内容には答えられませんでした。言い方を変えてお試しください。"
         case .unsupportedLanguage:
@@ -79,11 +79,11 @@ enum LLMError: LocalizedError, Equatable {
 protocol LocalLLM {
     var availability: LLMAvailability { get }
 
-    /// 会話への返答をストリーミングで返す。各要素は「ここまでに生成された全文」で、差分ではない。
-    func streamChat(system: String, prompt: String) -> AsyncThrowingStream<String, Error>
+    /// 1回の指示に答えさせ、全文を返す。
+    func respond(system: String, prompt: String, maxTokens: Int) async throws -> String
 
-    /// 条件に合う映画の推薦を、型どおりの形で返す。
-    func recommend(system: String, prompt: String) async throws -> RecommendationResponse
+    /// 返答をストリーミングで返す。各要素は「ここまでに生成された全文」で、差分ではない。
+    func stream(system: String, prompt: String, maxTokens: Int) -> AsyncThrowingStream<String, Error>
 }
 
 /// 利用可否を画面に伝える。モデルの準備完了や設定変更に追いつくよう、画面が開くたびに `refresh()` する。
@@ -102,39 +102,5 @@ final class LLMStatus: ObservableObject {
 
     func refresh() {
         availability = llm.availability
-    }
-}
-
-/// 端末内モデルは文脈が約4,000トークンと短いため、会話の履歴は文字数で切り詰めて1つのプロンプトにまとめる。
-enum PromptBuilder {
-    /// - Parameters:
-    ///   - history: 最後の要素が今回のユーザーの質問になっている会話
-    ///   - maxCharacters: プロンプト全体のおおよその文字数の上限
-    ///   - perTurnLimit: 過去の1発言あたりの文字数の上限（長い返答は途中で切る）
-    static func chatPrompt(history: [ChatTurn], maxCharacters: Int, perTurnLimit: Int = 400) -> String {
-        guard let latest = history.last else { return "" }
-        let latestText = clip(latest.text, to: maxCharacters)
-        var remaining = maxCharacters - latestText.count
-
-        // 新しい発言から順に、入る分だけ詰める。
-        var lines: [String] = []
-        for turn in history.dropLast().reversed() {
-            let label = turn.role == .user ? "ユーザー" : "シネマ"
-            let line = "\(label): \(clip(turn.text, to: perTurnLimit))"
-            guard line.count <= remaining else { break }
-            lines.append(line)
-            remaining -= line.count
-        }
-        guard !lines.isEmpty else { return latestText }
-
-        return "これまでの会話:\n"
-            + lines.reversed().joined(separator: "\n")
-            + "\n\nユーザーの最新の質問:\n"
-            + latestText
-    }
-
-    private static func clip(_ text: String, to limit: Int) -> String {
-        guard text.count > limit else { return text }
-        return String(text.prefix(limit)) + "…"
     }
 }

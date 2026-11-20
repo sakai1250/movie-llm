@@ -28,10 +28,14 @@ final class LocalLLMTests: XCTestCase {
         }
     }
 
-    func testChatStartersAreNotEmpty() {
-        XCTAssertFalse(Prompts.chatStarters.isEmpty)
-        XCTAssertFalse(Prompts.chatSystem.isEmpty)
-        XCTAssertFalse(Prompts.discoverSystem.isEmpty)
+    func testPromptsAndPresetsAreNotEmpty() {
+        XCTAssertFalse(Prompts.system.isEmpty)
+        XCTAssertFalse(ExtractionPreset.all.isEmpty)
+        for preset in ExtractionPreset.all {
+            XCTAssertFalse(preset.title.isEmpty)
+            XCTAssertFalse(preset.instruction.isEmpty)
+        }
+        XCTAssertEqual(Set(ExtractionPreset.all.map(\.title)).count, ExtractionPreset.all.count)
     }
 
     func testAppleIntelligenceAvailabilityDoesNotCrash() {

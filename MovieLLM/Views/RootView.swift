@@ -2,36 +2,21 @@ import SwiftUI
 
 struct RootView: View {
     @EnvironmentObject private var container: AppContainer
-    @EnvironmentObject private var router: AppRouter
     @EnvironmentObject private var status: LLMStatus
     @Environment(\.scenePhase) private var scenePhase
+    @State private var showSettings = false
 
     var body: some View {
-        TabView(selection: $router.selectedTab) {
-            NavigationStack {
-                ChatView(viewModel: container.chat)
-            }
-            .tabItem { Label("相談", systemImage: "bubble.left.and.bubble.right.fill") }
-            .tag(AppTab.chat)
-
-            NavigationStack {
-                DiscoverView(viewModel: container.discover)
-            }
-            .tabItem { Label("探す", systemImage: "sparkles") }
-            .tag(AppTab.discover)
-
-            NavigationStack {
-                WatchlistView()
-            }
-            .tabItem { Label("ウォッチリスト", systemImage: "bookmark.fill") }
-            .tag(AppTab.watchlist)
-
-            NavigationStack {
-                SettingsView()
-            }
-            .tabItem { Label("設定", systemImage: "gearshape.fill") }
-            .tag(AppTab.settings)
+        NavigationStack {
+            ExtractView(viewModel: container.extract)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                            .accessibilityLabel("設定")
+                    }
+                }
         }
+        .sheet(isPresented: $showSettings) { SettingsView() }
         .onChange(of: scenePhase) { _, phase in
             // 設定アプリで Apple Intelligence をオンにして戻ったときなどに、状態を取り直す。
             if phase == .active { status.refresh() }

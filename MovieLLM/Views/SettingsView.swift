@@ -1,31 +1,23 @@
 import SwiftUI
 
 struct SettingsView: View {
-    @EnvironmentObject private var settings: SettingsStore
     @EnvironmentObject private var status: LLMStatus
-
-    @State private var tmdbKeyInput = ""
-    @State private var saveError: String?
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        Form {
-            aiSection
-            posterSection
-            aboutSection
-        }
-        .navigationTitle("設定")
-        .onAppear { status.refresh() }
-        .alert("保存できませんでした", isPresented: Binding(
-            get: { saveError != nil },
-            set: { if !$0 { saveError = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(saveError ?? "")
+        NavigationStack {
+            Form {
+                aiSection
+                aboutSection
+            }
+            .navigationTitle("設定")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完了") { dismiss() } }
+            }
+            .onAppear { status.refresh() }
         }
     }
-
-    // MARK: - 端末内 AI
 
     private var aiSection: some View {
         Section {
@@ -45,53 +37,14 @@ struct SettingsView: View {
         } header: {
             Text("端末内のAI（Apple Intelligence）")
         } footer: {
-            Text("相談とおすすめは、この端末の中で動くAIが処理します。会話の内容は外部に送られず、通信も料金もかかりません。")
+            Text("字幕の整理は、この端末の中で動くAIが行います。字幕の内容は外部に送られず、料金もかかりません。字幕の取得のときだけ、YouTube に動画の ID を送ります。")
         }
     }
-
-    // MARK: - TMDB
-
-    private var posterSection: some View {
-        Section {
-            if settings.hasTMDBKey {
-                Label("TMDBキーは保存済みです", systemImage: "checkmark.seal.fill")
-                    .foregroundStyle(.green)
-                Button("TMDBキーを削除", role: .destructive) {
-                    settings.deleteTMDBKey()
-                }
-            } else {
-                SecureField("TMDB の API キー", text: $tmdbKeyInput)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Button("保存") {
-                    do {
-                        try settings.saveTMDBKey(tmdbKeyInput)
-                        tmdbKeyInput = ""
-                    } catch {
-                        saveError = error.localizedDescription
-                    }
-                }
-                .disabled(tmdbKeyInput.trimmed.isEmpty)
-            }
-        } header: {
-            Text("ポスター画像（任意）")
-        } footer: {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("The Movie Database (TMDB) のキーを入れると、おすすめにポスターが表示されます。ポスターが出る作品は TMDB に載っているので、実在の確認にも使えます。このときだけ、映画名と公開年が TMDB に送られます。")
-                Text("This product uses the TMDB API but is not endorsed or certified by TMDB.")
-                if let url = URL(string: "https://www.themoviedb.org/settings/api") {
-                    Link("TMDBのAPIキーを取得する", destination: url)
-                }
-            }
-        }
-    }
-
-    // MARK: - このアプリについて
 
     private var aboutSection: some View {
         Section("このアプリについて") {
             LabeledContent("バージョン", value: Self.versionString)
-            Text("端末内のAIは小さいため、実在しない作品や誤った公開年・出演者を答えることがあります。大事な情報は公式の情報で確かめてください。")
+            Text("端末内のAIは小さいため、字幕にない内容を足したり、分量を取り違えたりすることがあります。大事な情報は元の動画で確かめてください。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
