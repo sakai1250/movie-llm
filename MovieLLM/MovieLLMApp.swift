@@ -9,6 +9,7 @@ struct MovieLLMApp: App {
             RootView()
                 .environmentObject(container)
                 .environmentObject(container.llmStatus)
+                .environmentObject(container.tutorial)
         }
     }
 }

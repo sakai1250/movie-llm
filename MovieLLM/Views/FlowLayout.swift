@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// 子ビューを左から右へ並べ、幅に収まらなくなったら折り返す。指示のひな形（チップ）の表示に使う。
 struct FlowLayout: Layout {
     var spacing: CGFloat = 8
 
@@ -22,8 +21,7 @@ struct FlowLayout: Layout {
             rowHeight = max(rowHeight, size.height)
             usedWidth = max(usedWidth, x - spacing)
         }
-        let width = proposal.width ?? usedWidth
-        return CGSize(width: width, height: y + rowHeight)
+        return CGSize(width: proposal.width ?? usedWidth, height: y + rowHeight)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -45,7 +43,6 @@ struct FlowLayout: Layout {
     }
 }
 
-/// 選択できるチップ。
 struct ChipButton: View {
     let title: String
     let isSelected: Bool
@@ -54,16 +51,41 @@ struct ChipButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.subheadline)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .frame(minHeight: 44)
+                .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
                 .background(
-                    isSelected ? Color.accentColor : Color(.secondarySystemBackground),
+                    isSelected ? Color.accentColor.opacity(0.12) : Color(uiColor: .tertiarySystemGroupedBackground),
                     in: Capsule()
+                )
+                .overlay(
+                    Capsule().strokeBorder(isSelected ? Color.accentColor.opacity(0.45) : Color.clear)
                 )
         }
         .buttonStyle(.plain)
+        .contentShape(Capsule())
+        .accessibilityLabel(title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+extension View {
+    func sectionCard() -> some View {
+        padding(20)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))
+    }
+
+    func readableColumn() -> some View {
+        frame(maxWidth: 680)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 20)
+    }
+
+    func bottomActionBar() -> some View {
+        readableColumn()
+            .padding(.vertical, 12)
+            .background(.bar)
     }
 }

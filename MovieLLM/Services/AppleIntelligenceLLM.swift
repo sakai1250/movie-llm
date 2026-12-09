@@ -1,8 +1,6 @@
 import Foundation
 import FoundationModels
 
-/// iOS 26 の Foundation Models フレームワーク（Apple Intelligence の端末内モデル）を使う実装。
-/// 推論はすべて端末の中で行われ、字幕の内容は外部に送られない。
 struct AppleIntelligenceLLM: LocalLLM {
     var availability: LLMAvailability {
         switch SystemLanguageModel.default.availability {
@@ -21,7 +19,6 @@ struct AppleIntelligenceLLM: LocalLLM {
     func respond(system: String, prompt: String, maxTokens: Int) async throws -> String {
         try ensureAvailable()
         do {
-            // 指示ごとに新しいセッションを使い、前の字幕が文脈に残らないようにする。
             let session = LanguageModelSession(instructions: system)
             let response = try await session.respond(to: prompt, options: options(maxTokens))
             return response.content
@@ -54,7 +51,6 @@ struct AppleIntelligenceLLM: LocalLLM {
         }
     }
 
-    /// 抽出は事実の書き写しなので、温度は低くして揺れを抑える。
     private func options(_ maxTokens: Int) -> GenerationOptions {
         GenerationOptions(temperature: 0.2, maximumResponseTokens: maxTokens)
     }
@@ -67,27 +63,26 @@ struct AppleIntelligenceLLM: LocalLLM {
 }
 
 extension LLMError {
-    /// Foundation Models のエラーを、画面に出せる案内つきのエラーに変換する。
     static func from(_ error: Error) -> LLMError {
         if let error = error as? LLMError { return error }
-        if let error = error as? LanguageModelSession.GenerationError {
-            switch error {
-            case .exceededContextWindowSize:
-                return .contextTooLong
-            case .guardrailViolation, .refusal:
-                return .guardrail
-            case .unsupportedLanguageOrLocale:
-                return .unsupportedLanguage
-            case .assetsUnavailable:
-                return .modelNotReady
-            case .rateLimited, .concurrentRequests:
-                return .busy
-            case .decodingFailure, .unsupportedGuide:
-                return .decoding
-            @unknown default:
-                return .other(error.localizedDescription)
-            }
+        guard let error = error as? LanguageModelSession.GenerationError else {
+            return .other(error.localizedDescription)
         }
-        return .other(error.localizedDescription)
+        switch error {
+        case .exceededContextWindowSize:
+            return .contextTooLong
+        case .guardrailViolation, .refusal:
+            return .guardrail
+        case .unsupportedLanguageOrLocale:
+            return .unsupportedLanguage
+        case .assetsUnavailable:
+            return .modelNotReady
+        case .rateLimited, .concurrentRequests:
+            return .busy
+        case .decodingFailure, .unsupportedGuide:
+            return .decoding
+        @unknown default:
+            return .other(error.localizedDescription)
+        }
     }
 }

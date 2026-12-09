@@ -1,6 +1,5 @@
 import Foundation
 
-/// 字幕・Web ページ・音声ファイルなど、抽出の元になる文章を用意できなかった理由。
 enum SourceError: LocalizedError, Equatable {
     case unplayable(String)
     case noCaptions
@@ -20,27 +19,48 @@ enum SourceError: LocalizedError, Equatable {
         case let .unplayable(reason):
             return "この動画の情報を取得できませんでした（\(reason)）。"
         case .noCaptions:
-            return "この動画には字幕がありません。字幕のテキストを自分で貼り付けるか、動画ファイルを選んでください。"
+            return "この動画には字幕がありません。テキストを貼り付けるか、動画ファイルを選んでください。"
         case let .network(message):
-            return "取得に失敗しました（\(message)）。通信を確認するか、テキストを貼り付けてください。"
+            return "取得に失敗しました（\(message)）。通信環境を確認するか、テキストを貼り付けてください。"
         case .malformed:
             return "データの形式を読み取れませんでした。テキストを貼り付けてください。"
         case .notHTML:
-            return "Web ページではない URL です。ページの URL か、動画の URL を入れてください。"
+            return "Web ページではない URL です。ページまたは動画の URL を入力してください。"
         case .emptyPage:
-            return "ページから本文を読み取れませんでした。ログインが必要なページや、読み込みのあとに表示されるページは読み取れません。テキストを貼り付けてください。"
+            return "ページから本文を読み取れませんでした。ログインが必要なページや動的に読み込まれるページには対応していません。テキストを貼り付けてください。"
         case .unsupportedFile:
-            return "このファイルは読み込めませんでした。動画か音声のファイルを選んでください。"
+            return "このファイルは読み込めませんでした。動画または音声ファイルを選んでください。"
         case .noAudio:
-            return "このファイルには音声が入っていません。"
+            return "このファイルには音声が含まれていません。"
         case .noSpeech:
             return "音声から話し言葉を読み取れませんでした。"
         case .speechUnavailable:
-            return "この端末では、音声認識を利用できません。"
+            return "この端末では音声認識を利用できません。"
         case .speechLanguageUnsupported:
-            return "音声認識が、この端末の言語に対応していません。"
+            return "この端末の言語設定では音声認識を利用できません。"
         case let .speechFailed(message):
             return "音声の文字起こしに失敗しました（\(message)）。"
         }
+    }
+}
+
+extension URLSession {
+    func httpData(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await self.data(for: request)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw SourceError.network(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw SourceError.malformed
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw SourceError.network("HTTP \(http.statusCode)")
+        }
+        return (data, http)
     }
 }

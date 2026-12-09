@@ -2,9 +2,7 @@ import XCTest
 @testable import MovieLLM
 
 final class TranscriptTests: XCTestCase {
-    // MARK: - URL
-
-    func testVideoIDFromCommonURLForms() {
+    func testVideoIDParsing() {
         let id = "dQw4w9WgXcQ"
         let inputs = [
             "https://www.youtube.com/watch?v=\(id)",
@@ -22,7 +20,7 @@ final class TranscriptTests: XCTestCase {
         }
     }
 
-    func testVideoIDRejectsOtherInput() {
+    func testVideoIDRejectsInvalidInputs() {
         let inputs = [
             "", "こんにちは", "https://example.com/watch?v=dQw4w9WgXcQ",
             "https://www.youtube.com/watch?v=short", "https://www.youtube.com/", "https://youtu.be/",
@@ -32,17 +30,13 @@ final class TranscriptTests: XCTestCase {
         }
     }
 
-    // MARK: - 貼り付け
-
-    func testPastedTextDropsBlankLines() {
+    func testPastedTranscriptOmitsBlankLines() {
         let transcript = Transcript(pasted: "  一行目 \n\n二行目\n   \n")
         XCTAssertEqual(transcript.segments, ["一行目", "二行目"])
         XCTAssertEqual(transcript.text, "一行目\n二行目")
     }
 
-    // MARK: - 字幕 XML
-
-    func testParsesParagraphFormatWithWordTags() {
+    func testParsesParagraphCaptionXML() {
         let xml = """
         <?xml version="1.0" encoding="utf-8" ?><timedtext format="3"><body>
         <p t="0" d="1000">玉ねぎを<s>切り</s>ます</p>
@@ -61,25 +55,23 @@ final class TranscriptTests: XCTestCase {
         )
     }
 
-    func testParsesLegacyTextFormat() {
+    func testParsesLegacyTextCaptionXML() {
         let xml = #"<transcript><text start="0" dur="1">ひとつめ</text><text start="1" dur="1">ふたつめ</text></transcript>"#
         XCTAssertEqual(CaptionParser.segments(fromXML: Data(xml.utf8)), ["ひとつめ", "ふたつめ"])
     }
 
-    func testBrokenXMLGivesNoSegments() {
+    func testInvalidXMLReturnsEmptySegments() {
         XCTAssertTrue(CaptionParser.segments(fromXML: Data("not xml".utf8)).isEmpty)
     }
 
-    // MARK: - 分割
-
-    func testChunksPackWholeLinesUnderTheLimit() {
+    func testChunksStayWithinMaxLength() {
         let segments = ["あいうえお", "かきくけこ", "さしすせそ", "たちつてと"]
         let chunks = TranscriptChunker.chunks(from: segments, maxCharacters: 12)
         XCTAssertEqual(chunks, ["あいうえお\nかきくけこ", "さしすせそ\nたちつてと"])
         XCTAssertTrue(chunks.allSatisfy { $0.count <= 12 })
     }
 
-    func testChunksKeepEverythingInOrder() {
+    func testChunksPreserveSegmentOrder() {
         let segments = (1...50).map { "字幕その\($0)です。" }
         let chunks = TranscriptChunker.chunks(from: segments, maxCharacters: 40)
         XCTAssertGreaterThan(chunks.count, 1)
@@ -87,7 +79,7 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(chunks.joined(separator: "\n"), segments.joined(separator: "\n"))
     }
 
-    func testLongSingleLineIsSplitNearASentenceEnd() {
+    func testSplitLongLineAtSentenceBoundary() {
         let line = "あいうえおかきくけこ。さしすせそたちつてと。なにぬねのはひふへほ"
         let pieces = TranscriptChunker.split(line, maxCharacters: 14)
         XCTAssertEqual(pieces.joined(), line)
@@ -95,13 +87,13 @@ final class TranscriptTests: XCTestCase {
         XCTAssertTrue(pieces[0].hasSuffix("。"))
     }
 
-    func testLongLineWithoutPunctuationIsSplitByCount() {
+    func testSplitLongLineWithoutPunctuation() {
         let line = String(repeating: "あ", count: 25)
         let pieces = TranscriptChunker.split(line, maxCharacters: 10)
         XCTAssertEqual(pieces.map(\.count), [10, 10, 5])
     }
 
-    func testNoSegmentsGivesNoChunks() {
+    func testEmptySegmentsProduceNoChunks() {
         XCTAssertTrue(TranscriptChunker.chunks(from: [], maxCharacters: 100).isEmpty)
     }
 }

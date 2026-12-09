@@ -1,25 +1,30 @@
 import SwiftUI
 
 struct SettingsView: View {
+    var onReplayTutorial: (() -> Void)?
+
     @EnvironmentObject private var status: LLMStatus
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             Form {
-                aiSection
+                modelSection
+                guideSection
                 aboutSection
             }
             .navigationTitle("設定")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完了") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完了") { dismiss() }
+                }
             }
             .onAppear { status.refresh() }
         }
     }
 
-    private var aiSection: some View {
+    private var modelSection: some View {
         Section {
             switch status.availability {
             case .available:
@@ -35,16 +40,27 @@ struct SettingsView: View {
                 }
             }
         } header: {
-            Text("端末内のAI（Apple Intelligence）")
+            Text("Apple Intelligence")
         } footer: {
-            Text("字幕の整理は、この端末の中で動くAIが行います。字幕の内容は外部に送られず、料金もかかりません。字幕の取得のときだけ、YouTube に動画の ID を送ります。")
+            Text("文章の整理はすべて端末内で処理され、外部には送信されません（YouTube の字幕取得時のみ動画 ID を送信します）。")
+        }
+    }
+
+    private var guideSection: some View {
+        Section("ガイド") {
+            Button {
+                dismiss()
+                onReplayTutorial?()
+            } label: {
+                Label("使い方ガイドを表示", systemImage: "questionmark.circle")
+            }
         }
     }
 
     private var aboutSection: some View {
         Section("このアプリについて") {
             LabeledContent("バージョン", value: Self.versionString)
-            Text("端末内のAIは小さいため、字幕にない内容を足したり、分量を取り違えたりすることがあります。大事な情報は元の動画で確かめてください。")
+            Text("分量や手順などの重要な情報は、元の動画やページでもあわせて確認してください。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }

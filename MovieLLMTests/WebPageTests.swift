@@ -7,23 +7,20 @@ final class WebPageTests: XCTestCase {
         super.tearDown()
     }
 
-    // MARK: - URL
-
     func testWebURLAcceptsHTTPAndBareDomains() {
         XCTAssertEqual(WebURL.url(from: "https://example.com/a?b=1")?.absoluteString, "https://example.com/a?b=1")
         XCTAssertEqual(WebURL.url(from: "http://example.com")?.scheme, "http")
         XCTAssertEqual(WebURL.url(from: " example.com/recipe ")?.absoluteString, "https://example.com/recipe")
     }
 
-    func testWebURLRejectsOtherInput() {
-        for input in ["", "これは URL ではない", "hello", "ftp://example.com", "https://localhost", "two words.com", "example."] {
+    func testWebURLRejectsInvalidInputs() {
+        let invalid = ["", "これは URL ではない", "hello", "ftp://example.com", "https://localhost", "two words.com", "example."]
+        for input in invalid {
             XCTAssertNil(WebURL.url(from: input), input)
         }
     }
 
-    // MARK: - HTML
-
-    func testExtractDropsNoiseAndKeepsBodyText() {
+    func testExtractRemovesNoiseAndKeepsBody() {
         let html = """
         <html><head><title>肉じゃが | レシピ</title><style>.a{color:red}</style>
         <script>var x = "広告";</script></head>
@@ -39,86 +36,85 @@ final class WebPageTests: XCTestCase {
         XCTAssertEqual(page.lines, ["肉じゃが", "材料: じゃがいも&玉ねぎ", "牛肉 200g", "しょうゆ 大さじ2"])
     }
 
-    func testExtractPrefersTheMainContentWhenItIsSubstantial() {
+    func testExtractPrefersSubstantialMainElement() {
         let article = String(repeating: "本文の一文です。", count: 40)
         let html = "<body><div>関連記事のリンク</div><main><p>\(article)</p></main><div>おすすめ</div></body>"
         let page = HTMLText.extract(from: html)
         XCTAssertEqual(page.lines, [article])
     }
 
-    func testExtractIgnoresATinyMainContainer() {
+    func testExtractFallsBackWhenMainElementIsShort() {
         let html = "<body><p>本文その1</p><main><p>短い</p></main><p>本文その2</p></body>"
         XCTAssertEqual(HTMLText.extract(from: html).lines, ["本文その1", "短い", "本文その2"])
     }
 
-    func testOpenGraphTitleWinsAndEntitiesAreDecoded() {
+    func testOpenGraphTitleTakesPrecedence() {
         let html = #"<head><title>fallback</title><meta property="og:title" content="A &amp; B &#12354;&#x3044;"></head>"#
         XCTAssertEqual(HTMLText.title(in: html), "A & B あい")
     }
 
-    func testDecodeEntitiesLeavesUnknownOnesAlone() {
+    func testDecodeEntitiesPreservesUnknownNames() {
         XCTAssertEqual(HTMLText.decodeEntities("&lt;b&gt; &unknown; &amp;amp; 100%"), "<b> &unknown; &amp; 100%")
     }
 
-    func testConsecutiveDuplicateLinesAreMerged() {
+    func testDeduplicatesConsecutiveIdenticalLines() {
         XCTAssertEqual(HTMLText.lines(from: "<p>同じ</p><p>同じ</p><p>違う</p><p>同じ</p>"), ["同じ", "違う", "同じ"])
     }
 
-    // MARK: - 文字コード
-
-    func testDecodesShiftJISUsingTheHeader() throws {
+    func testDecodesShiftJISFromHeader() throws {
         let data = try XCTUnwrap("<p>日本語のページ</p>".data(using: .shiftJIS))
         XCTAssertEqual(HTMLDecoder.string(from: data, contentType: "text/html; charset=Shift_JIS"), "<p>日本語のページ</p>")
     }
 
-    func testDecodesEUCJPUsingTheMetaTag() throws {
+    func testDecodesEUCJPFromMetaTag() throws {
         let html = #"<meta charset="euc-jp"><p>日本語のページ</p>"#
         let data = try XCTUnwrap(html.data(using: .japaneseEUC))
         XCTAssertEqual(HTMLDecoder.string(from: data, contentType: "text/html"), html)
     }
 
-    func testFallsBackToUTF8() {
+    func testDefaultsToUTF8() {
         XCTAssertEqual(HTMLDecoder.string(from: Data("<p>日本語</p>".utf8), contentType: nil), "<p>日本語</p>")
     }
 
-    // MARK: - 取得
-
-    private func service(maxCharacters: Int = 30_000) -> WebPageService {
+    private func makeService(maxCharacters: Int = 30_000) -> WebPageService {
         WebPageService(session: StubURLProtocol.makeSession(), maxCharacters: maxCharacters)
     }
 
-    private func respond(_ body: String, status: Int = 200, contentType: String = "text/html; charset=utf-8") {
+    private func stubResponse(_ body: String, status: Int = 200, contentType: String = "text/html; charset=utf-8") {
         StubURLProtocol.handler = { request in
-            (StubURLProtocol.response(url: request.url!, status: status, headers: ["Content-Type": contentType]), Data(body.utf8))
+            (
+                StubURLProtocol.response(url: request.url!, status: status, headers: ["Content-Type": contentType]),
+                Data(body.utf8)
+            )
         }
     }
 
-    func testFetchesAndExtractsAPage() async throws {
-        respond("<title>カレー</title><body><p>玉ねぎを炒める</p><p>水を入れる</p></body>")
-        let transcript = try await service().page(url: URL(string: "https://example.com/curry")!)
+    func testFetchAndExtractPage() async throws {
+        stubResponse("<title>カレー</title><body><p>玉ねぎを炒める</p><p>水を入れる</p></body>")
+        let transcript = try await makeService().page(url: URL(string: "https://example.com/curry")!)
         XCTAssertEqual(transcript.title, "カレー")
         XCTAssertEqual(transcript.segments, ["玉ねぎを炒める", "水を入れる"])
     }
 
-    func testNonHTMLContentIsRejected() async {
-        respond("%PDF-1.7", contentType: "application/pdf")
+    func testRejectsNonHTMLContent() async {
+        stubResponse("%PDF-1.7", contentType: "application/pdf")
         await assertThrows(.notHTML)
     }
 
-    func testHTTPErrorBecomesNetworkError() async {
-        respond("", status: 404)
+    func testMapsHTTPStatusToNetworkError() async {
+        stubResponse("", status: 404)
         await assertThrows(.network("HTTP 404"))
     }
 
-    func testPageWithoutTextIsEmpty() async {
-        respond("<html><body><script>app()</script></body></html>")
+    func testFailsWhenPageHasNoVisibleText() async {
+        stubResponse("<html><body><script>app()</script></body></html>")
         await assertThrows(.emptyPage)
     }
 
-    func testLongPagesAreClippedAtLineBoundaries() async throws {
+    func testClipsLongPageAtLineBoundary() async throws {
         let paragraphs = (1...20).map { "<p>これは\($0)番目の段落です。</p>" }.joined()
-        respond("<body>\(paragraphs)</body>")
-        let transcript = try await service(maxCharacters: 60).page(url: URL(string: "https://example.com/long")!)
+        stubResponse("<body>\(paragraphs)</body>")
+        let transcript = try await makeService(maxCharacters: 60).page(url: URL(string: "https://example.com/long")!)
         XCTAssertLessThan(transcript.segments.count, 20)
         XCTAssertGreaterThan(transcript.segments.count, 0)
         XCTAssertLessThanOrEqual(transcript.text.count, 60)
@@ -127,8 +123,8 @@ final class WebPageTests: XCTestCase {
 
     private func assertThrows(_ expected: SourceError, file: StaticString = #filePath, line: UInt = #line) async {
         do {
-            _ = try await service().page(url: URL(string: "https://example.com/x")!)
-            XCTFail("エラーになるはずでした", file: file, line: line)
+            _ = try await makeService().page(url: URL(string: "https://example.com/x")!)
+            XCTFail("Expected SourceError.\(expected)", file: file, line: line)
         } catch {
             XCTAssertEqual(error as? SourceError, expected, file: file, line: line)
         }

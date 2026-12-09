@@ -1,6 +1,5 @@
 import Foundation
 
-/// ネットワークを使わずに URLSession の応答を差し替えるためのスタブ。
 final class StubURLProtocol: URLProtocol {
     typealias Handler = (URLRequest) throws -> (HTTPURLResponse, Data)
 

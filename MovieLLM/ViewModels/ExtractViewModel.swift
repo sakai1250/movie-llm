@@ -2,9 +2,40 @@ import Foundation
 
 @MainActor
 final class ExtractViewModel: ObservableObject {
+    static let maxQuestionLength = 200
+
+    struct Message: Identifiable, Codable, Equatable, Sendable {
+        enum Role: String, Codable, Sendable {
+            case user
+            case assistant
+        }
+
+        let id: UUID
+        let role: Role
+        let text: String
+
+        init(id: UUID = UUID(), role: Role, text: String) {
+            self.id = id
+            self.role = role
+            self.text = text
+        }
+    }
+
+    enum InputKind: String, CaseIterable, Identifiable {
+        case url, file, text
+
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .url: return "URL"
+            case .file: return "ファイル"
+            case .text: return "文章"
+            }
+        }
+    }
+
     enum Phase: Equatable {
         case idle
-        /// 元の文章を用意している（字幕・ページ・音声認識）。文言は入力元によって変わる
         case loading(String)
         case reading(current: Int, total: Int)
         case composing
@@ -12,7 +43,6 @@ final class ExtractViewModel: ObservableObject {
         case failed(String)
     }
 
-    /// 何から文章を用意するか。貼り付け → ファイル → URL の順に優先する。
     enum Source: Equatable {
         case pasted(String)
         case file(URL)
@@ -20,42 +50,87 @@ final class ExtractViewModel: ObservableObject {
         case web(URL)
     }
 
+    private struct ActiveExtraction {
+        let id: UUID
+        let task: Task<Void, Never>
+    }
+
+    private struct PendingAnswer {
+        let id: UUID
+        let question: String
+        let task: Task<Void, Never>
+    }
+
     @Published var urlText = ""
     @Published var pastedText = ""
     @Published var instruction = ExtractionPreset.all[0].instruction
-    @Published var showPasteField = false
+    @Published var inputKind: InputKind = .url
+    @Published var questionText = ""
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var result = ""
     @Published private(set) var sourceTitle: String?
     @Published private(set) var attachedFileName: String?
+    @Published private(set) var messages: [Message] = []
+    @Published private(set) var isAnswering = false
+    @Published private(set) var answerProgress: String?
+    @Published private(set) var replyDraft = ""
+    @Published private(set) var answerError: String?
+    @Published private(set) var history: [SavedSession] = []
+    @Published private(set) var currentSessionID: UUID?
 
-    private var attachedFile: URL?
     private let llm: LocalLLM
     private let youtube: TranscriptFetching
     private let web: WebPageFetching
     private let speech: MediaTranscribing
-    private var task: Task<Void, Never>?
+    private let sessions: SessionStoring
 
-    init(llm: LocalLLM, youtube: TranscriptFetching, web: WebPageFetching, speech: MediaTranscribing) {
+    private var attachedFile: URL?
+    private var threadTranscript: Transcript?
+    private var currentSessionTitle: String?
+    private var activeExtraction: ActiveExtraction?
+    private var pendingAnswer: PendingAnswer?
+
+    init(
+        llm: LocalLLM,
+        youtube: TranscriptFetching,
+        web: WebPageFetching,
+        speech: MediaTranscribing,
+        sessions: SessionStoring = InMemorySessionStore()
+    ) {
         self.llm = llm
         self.youtube = youtube
         self.web = web
         self.speech = speech
+        self.sessions = sessions
+        self.history = sessions.loadAll()
     }
-
-    // MARK: - 入力
 
     var source: Source? {
-        let pasted = pastedText.trimmed
-        if !pasted.isEmpty { return .pasted(pasted) }
-        if let attachedFile { return .file(attachedFile) }
-        if let id = YouTubeURL.videoID(from: urlText) { return .youtube(id) }
-        if let url = WebURL.url(from: urlText) { return .web(url) }
-        return nil
+        switch inputKind {
+        case .text:
+            let pasted = pastedText.trimmed
+            return pasted.isEmpty ? nil : .pasted(pasted)
+        case .file:
+            return attachedFile.map(Source.file)
+        case .url:
+            if let id = YouTubeURL.videoID(from: urlText) { return .youtube(id) }
+            if let url = WebURL.url(from: urlText) { return .web(url) }
+            return nil
+        }
     }
 
-    var canStart: Bool { !isRunning && source != nil && !instruction.trimmed.isEmpty }
+    var hasConversation: Bool { threadTranscript != nil && !messages.isEmpty }
+    var isQuestionTooLong: Bool { questionText.trimmed.count > Self.maxQuestionLength }
+
+    var canStart: Bool {
+        !hasConversation && !isRunning && source != nil && !instruction.trimmed.isEmpty
+    }
+
+    var canAsk: Bool {
+        let trimmed = questionText.trimmed
+        return hasConversation && !isAnswering && !trimmed.isEmpty && trimmed.count <= Self.maxQuestionLength
+    }
 
     var isRunning: Bool {
         switch phase {
@@ -77,34 +152,180 @@ final class ExtractViewModel: ObservableObject {
         instruction = preset.instruction
     }
 
-    /// 選んだ動画・音声ファイルを取り込む。URL の入力は消す（ファイルが優先されるため）。
     func attach(file: URL, displayName: String) {
-        removeFile()
+        releaseAttachedFile()
         attachedFile = file
         attachedFileName = displayName
-        urlText = ""
+        inputKind = .file
     }
 
     func removeFile() {
-        if let attachedFile { ImportedFiles.remove(attachedFile) }
+        releaseAttachedFile()
+        if inputKind == .file {
+            inputKind = .url
+        }
+    }
+
+    func start() {
+        guard canStart, let source else { return }
+        let request = instruction.trimmed
+        let id = UUID()
+        phase = .loading("準備しています…")
+        let task = Task<Void, Never> { [weak self] in
+            await self?.runExtraction(source: source, instruction: request, id: id)
+        }
+        activeExtraction = ActiveExtraction(id: id, task: task)
+    }
+
+    func cancel() {
+        activeExtraction?.task.cancel()
+        activeExtraction = nil
+        if isRunning {
+            phase = .idle
+        }
+    }
+
+    func ask() {
+        guard canAsk, let transcript = threadTranscript else { return }
+        if case let .unavailable(reason) = llm.availability {
+            answerError = LLMError.unavailable(reason).errorDescription
+            return
+        }
+
+        let question = questionText.trimmed
+        let previousAnswer = messages.last(where: { $0.role == .assistant })?.text ?? result
+        let message = Message(role: .user, text: question)
+
+        messages.append(message)
+        questionText = ""
+        replyDraft = ""
+        answerError = nil
+        answerProgress = "元の文章を確認しています…"
+        isAnswering = true
+
+        let task = Task<Void, Never> { [weak self] in
+            await self?.runFollowUp(
+                question: question,
+                previousAnswer: previousAnswer,
+                transcript: transcript,
+                id: message.id
+            )
+        }
+        pendingAnswer = PendingAnswer(id: message.id, question: question, task: task)
+    }
+
+    func cancelAnswer() {
+        guard let pending = pendingAnswer else { return }
+        pending.task.cancel()
+        rollBackAnswer(id: pending.id, error: nil)
+    }
+
+    func newConversation() {
+        cancelAnswer()
+        cancel()
+        releaseAttachedFile()
+        urlText = ""
+        pastedText = ""
+        instruction = ExtractionPreset.all[0].instruction
+        inputKind = .url
+        questionText = ""
+        answerError = nil
+        threadTranscript = nil
+        currentSessionID = nil
+        currentSessionTitle = nil
+        messages = []
+        result = ""
+        sourceTitle = nil
+        phase = .idle
+    }
+
+    func resume(_ session: SavedSession) {
+        cancelAnswer()
+        cancel()
+        releaseAttachedFile()
+        currentSessionID = session.id
+        currentSessionTitle = session.title
+        threadTranscript = session.transcript
+        messages = session.messages
+        sourceTitle = session.transcript.title ?? session.title
+        result = session.messages.last(where: { $0.role == .assistant })?.text ?? ""
+        questionText = ""
+        answerError = nil
+        phase = .done
+    }
+
+    func deleteSession(id: UUID) {
+        history.removeAll { $0.id == id }
+        sessions.save(history)
+        if currentSessionID == id {
+            newConversation()
+        }
+    }
+
+    func deleteSessions(at offsets: IndexSet) {
+        let removedIDs = Set(offsets.map { history[$0].id })
+        for index in offsets.sorted(by: >) {
+            history.remove(at: index)
+        }
+        sessions.save(history)
+        if let currentSessionID, removedIDs.contains(currentSessionID) {
+            newConversation()
+        }
+    }
+
+    func clearHistory() {
+        let hadActiveSession = currentSessionID != nil
+        history = []
+        sessions.save([])
+        if hadActiveSession {
+            newConversation()
+        }
+    }
+
+    private func persistCurrentSession() {
+        guard let id = currentSessionID,
+              let transcript = threadTranscript,
+              !messages.isEmpty
+        else { return }
+
+        let title = currentSessionTitle ?? SavedSession.makeTitle(
+            transcript: transcript,
+            fileName: attachedFileName,
+            urlText: urlText
+        )
+        currentSessionTitle = title
+
+        let record = SavedSession(
+            id: id,
+            title: title,
+            updatedAt: Date(),
+            transcript: transcript,
+            messages: messages
+        )
+        history.removeAll { $0.id == id }
+        history.insert(record, at: 0)
+        sessions.save(history)
+    }
+
+    private func releaseAttachedFile() {
+        if let attachedFile {
+            ImportedFiles.remove(attachedFile)
+        }
         attachedFile = nil
         attachedFileName = nil
     }
 
-    // MARK: - 実行
-
-    func start() {
-        guard canStart else { return }
-        task = Task { await run() }
+    private func isCurrentExtraction(_ id: UUID) -> Bool {
+        activeExtraction?.id == id
     }
 
-    func cancel() {
-        task?.cancel()
-        task = nil
-        if isRunning { phase = .idle }
-    }
-
-    private func run() async {
+    private func runExtraction(source: Source, instruction: String, id: UUID) async {
+        defer {
+            if isCurrentExtraction(id) {
+                activeExtraction = nil
+            }
+        }
+        guard isCurrentExtraction(id) else { return }
         result = ""
         sourceTitle = nil
 
@@ -114,34 +335,59 @@ final class ExtractViewModel: ObservableObject {
         }
 
         do {
-            let transcript = try await loadTranscript()
+            let transcript = try await loadTranscript(from: source)
+            try Task.checkCancellation()
+            guard isCurrentExtraction(id) else { return }
+
             sourceTitle = transcript.title
             let extractor = Extractor(llm: llm)
             let text = try await extractor.extract(
                 from: transcript,
-                instruction: instruction.trimmed,
+                instruction: instruction,
                 onProgress: { [weak self] progress in
+                    guard let self, self.isCurrentExtraction(id) else { return }
                     switch progress {
-                    case let .reading(current, total): self?.phase = .reading(current: current, total: total)
-                    case .composing: self?.phase = .composing
+                    case let .reading(current, total):
+                        self.phase = .reading(current: current, total: total)
+                    case .composing:
+                        self.phase = .composing
                     }
                 },
-                onPartial: { [weak self] partial in self?.result = partial }
+                onPartial: { [weak self] partial in
+                    guard let self, self.isCurrentExtraction(id) else { return }
+                    self.result = partial
+                }
             )
+            guard isCurrentExtraction(id) else { return }
             result = text
+            threadTranscript = transcript
+            currentSessionID = UUID()
+            currentSessionTitle = SavedSession.makeTitle(
+                transcript: transcript,
+                fileName: attachedFileName,
+                urlText: urlText
+            )
+            messages = [
+                Message(role: .user, text: instruction),
+                Message(role: .assistant, text: text),
+            ]
+            persistCurrentSession()
             phase = .done
         } catch is CancellationError {
-            phase = .idle
+            if isCurrentExtraction(id) {
+                phase = .idle
+            }
         } catch let error as SourceError {
-            showPasteField = true
+            guard isCurrentExtraction(id), !Task.isCancelled else { return }
+            inputKind = .text
             phase = .failed(error.errorDescription ?? "文章を用意できませんでした。")
         } catch {
+            guard isCurrentExtraction(id), !Task.isCancelled else { return }
             phase = .failed(error.localizedDescription)
         }
     }
 
-    private func loadTranscript() async throws -> Transcript {
-        guard let source else { throw SourceError.malformed }
+    private func loadTranscript(from source: Source) async throws -> Transcript {
         switch source {
         case let .pasted(text):
             return Transcript(pasted: text)
@@ -152,8 +398,67 @@ final class ExtractViewModel: ObservableObject {
             phase = .loading("ページを読み込んでいます…")
             return try await web.page(url: url)
         case let .file(url):
-            phase = .loading("音声を文字に起こしています（初回は音声認識の準備で時間がかかります）…")
+            phase = .loading("音声を文字に起こしています（初回は準備に時間がかかります）…")
             return try await speech.transcribe(fileURL: url)
         }
+    }
+
+    private func runFollowUp(
+        question: String,
+        previousAnswer: String,
+        transcript: Transcript,
+        id: UUID
+    ) async {
+        let extractor = Extractor(llm: llm, systemPrompt: Prompts.followUpSystem)
+        let instruction = Prompts.followUpInstruction(question: question, previousAnswer: previousAnswer)
+
+        do {
+            let text = try await extractor.extract(
+                from: transcript,
+                instruction: instruction,
+                onProgress: { [weak self] progress in
+                    guard let self, self.pendingAnswer?.id == id else { return }
+                    switch progress {
+                    case let .reading(current, total):
+                        self.answerProgress = "元の文章を確認中（\(current)/\(total)）"
+                    case .composing:
+                        self.answerProgress = "回答中…"
+                    }
+                },
+                onPartial: { [weak self] partial in
+                    guard let self, self.pendingAnswer?.id == id else { return }
+                    self.replyDraft = partial
+                }
+            )
+            completeAnswer(text, id: id)
+        } catch ExtractionError.nothingFound {
+            completeAnswer("元の文章では確認できませんでした。", id: id)
+        } catch is CancellationError {
+            rollBackAnswer(id: id, error: nil)
+        } catch {
+            rollBackAnswer(id: id, error: error.localizedDescription)
+        }
+    }
+
+    private func completeAnswer(_ text: String, id: UUID) {
+        guard pendingAnswer?.id == id else { return }
+        messages.append(Message(role: .assistant, text: text))
+        clearPendingAnswerState()
+        persistCurrentSession()
+    }
+
+    private func rollBackAnswer(id: UUID, error: String?) {
+        guard let pending = pendingAnswer, pending.id == id else { return }
+        messages.removeAll { $0.id == id }
+        questionText = pending.question
+        clearPendingAnswerState()
+        answerError = error
+    }
+
+    private func clearPendingAnswerState() {
+        pendingAnswer = nil
+        isAnswering = false
+        answerProgress = nil
+        replyDraft = ""
     }
 }

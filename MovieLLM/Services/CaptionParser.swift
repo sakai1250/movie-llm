@@ -1,6 +1,5 @@
 import Foundation
 
-/// YouTube の字幕 XML（`<p>` 形式と `<text>` 形式）を、字幕1つ1行のテキストに直す。
 enum CaptionParser {
     static func segments(fromXML data: Data) -> [String] {
         let delegate = Delegate()
@@ -18,12 +17,11 @@ enum CaptionParser {
         return text
     }
 
-    /// 「[音楽]」「♪〜」のような効果音・BGM の表記は、情報ではないので捨てる。
     private static func isSoundTag(_ text: String) -> Bool {
         (text.hasPrefix("[") && text.hasSuffix("]")) || (text.hasPrefix("♪") && text.hasSuffix("♪"))
     }
 
-    /// YouTube は文字参照を二重にエスケープしていることがある（`&amp;#39;` など）。XML の解釈後に残りを戻す。
+    // InnerTube captions often double-escape entities (e.g. &amp;#39;)
     private static func unescape(_ text: String) -> String {
         text
             .replacingOccurrences(of: "&#39;", with: "'")
@@ -38,10 +36,17 @@ enum CaptionParser {
         private var buffer = ""
         private var depth = 0
 
-        private func isSegmentElement(_ name: String) -> Bool { name == "p" || name == "text" }
+        private func isSegmentElement(_ name: String) -> Bool {
+            name == "p" || name == "text"
+        }
 
-        func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
-                    qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        func parser(
+            _ parser: XMLParser,
+            didStartElement elementName: String,
+            namespaceURI: String?,
+            qualifiedName qName: String?,
+            attributes attributeDict: [String: String] = [:]
+        ) {
             if isSegmentElement(elementName) {
                 depth += 1
                 buffer = ""
@@ -52,8 +57,12 @@ enum CaptionParser {
             if depth > 0 { buffer += string }
         }
 
-        func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?,
-                    qualifiedName qName: String?) {
+        func parser(
+            _ parser: XMLParser,
+            didEndElement elementName: String,
+            namespaceURI: String?,
+            qualifiedName qName: String?
+        ) {
             if isSegmentElement(elementName) {
                 depth -= 1
                 segments.append(buffer)

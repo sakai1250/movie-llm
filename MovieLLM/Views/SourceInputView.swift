@@ -1,7 +1,6 @@
 import PhotosUI
 import SwiftUI
 
-/// 何から取り出すか（URL・動画/音声ファイル・貼り付け）を選ぶ部分。
 struct SourceInputView: View {
     @ObservedObject var viewModel: ExtractViewModel
     var focused: FocusState<Bool>.Binding
@@ -11,97 +10,159 @@ struct SourceInputView: View {
     @State private var importError: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("取り出す元").font(.headline)
-            urlRow
-            Text("YouTube は字幕を自動で取得します。それ以外の URL は、ページの本文を読み取ります。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            fileRow
-            if let name = viewModel.attachedFileName { attachedFile(name) }
+        VStack(alignment: .leading, spacing: 16) {
+            Text("取り出す元")
+                .font(.headline)
+
+            Picker("入力方法", selection: $viewModel.inputKind) {
+                ForEach(ExtractViewModel.InputKind.allCases) { kind in
+                    Text(kind.title).tag(kind)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            switch viewModel.inputKind {
+            case .url: urlInput
+            case .file: fileInput
+            case .text: textInput
+            }
+
             if let importError {
                 Label(importError, systemImage: "exclamationmark.triangle.fill")
                     .font(.footnote)
                     .foregroundStyle(.orange)
             }
-            pasteDisclosure
         }
-        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: ImportedFiles.allowedTypes) { result in
-            handleFile(result)
-        }
+        .sectionCard()
+        .disabled(viewModel.isRunning)
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: ImportedFiles.allowedTypes,
+            onCompletion: handleFile
+        )
         .onChange(of: photoItem) { _, item in loadPhoto(item) }
-        .onChange(of: viewModel.urlText) { _, text in
-            // URL を入れ直したら、前に選んだファイルは外す。
-            if !text.isEmpty { viewModel.removeFile() }
-        }
+        .onChange(of: viewModel.inputKind) { _, _ in importError = nil }
     }
 
-    private var urlRow: some View {
-        HStack {
-            TextField("動画や記事の URL", text: $viewModel.urlText)
-                .keyboardType(.URL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .focused(focused)
-                .textFieldStyle(.roundedBorder)
-            PasteButton(payloadType: String.self) { strings in
-                if let text = strings.first { viewModel.urlText = text.trimmed }
-            }
-            .labelStyle(.iconOnly)
-            .buttonBorderShape(.capsule)
-        }
-    }
-
-    private var fileRow: some View {
-        HStack(spacing: 10) {
-            PhotosPicker(selection: $photoItem, matching: .videos) {
-                Label("写真から動画", systemImage: "photo.on.rectangle")
-            }
-            Button { showFileImporter = true } label: {
-                Label("ファイルを選ぶ", systemImage: "folder")
-            }
-        }
-        .buttonStyle(.bordered)
-        .font(.subheadline)
-    }
-
-    private func attachedFile(_ name: String) -> some View {
-        HStack {
-            Image(systemName: "waveform")
-            Text(name).lineLimit(1).truncationMode(.middle)
-            Spacer()
-            Button { viewModel.removeFile() } label: { Image(systemName: "xmark.circle.fill") }
-                .accessibilityLabel("ファイルを外す")
-        }
-        .font(.subheadline)
-        .padding(10)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    private var pasteDisclosure: some View {
-        DisclosureGroup("文章を自分で貼り付ける", isExpanded: $viewModel.showPasteField) {
-            VStack(alignment: .leading, spacing: 6) {
-                TextEditor(text: $viewModel.pastedText)
-                    .frame(minHeight: 120, maxHeight: 200)
-                    .padding(4)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+    private var urlInput: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                TextField("YouTube や記事の URL", text: $viewModel.urlText)
+                    .keyboardType(.URL)
+                    .textContentType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
                     .focused(focused)
-                Text("字幕や記事の本文を入れます。ここに入れると、URL やファイルより優先して使います。")
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 48)
+                    .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                    .accessibilityLabel("動画や記事の URL")
+
+                if !viewModel.urlText.isEmpty {
+                    Button {
+                        viewModel.urlText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("URL を消去")
+                }
+
+                PasteButton(payloadType: String.self) { strings in
+                    if let text = strings.first {
+                        viewModel.urlText = text.trimmed
+                    }
+                }
+                .labelStyle(.iconOnly)
+                .buttonBorderShape(.circle)
+                .controlSize(.large)
+                .accessibilityLabel("URL を貼り付け")
+            }
+
+            if !viewModel.urlText.trimmed.isEmpty && viewModel.source == nil {
+                Label("URL を確認してください。", systemImage: "info.circle")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+            } else {
+                Text("YouTube は字幕を取得し、その他の URL はページ本文を読み取ります。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
-            .padding(.top, 6)
         }
-        .font(.subheadline)
     }
 
-    // MARK: - 取り込み
+    private var fileInput: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                PhotosPicker(selection: $photoItem, matching: .videos) {
+                    Label("写真から動画", systemImage: "photo.on.rectangle")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                Button {
+                    showFileImporter = true
+                } label: {
+                    Label("ファイルを選ぶ", systemImage: "folder")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .font(.subheadline)
+
+            if let name = viewModel.attachedFileName {
+                HStack(spacing: 10) {
+                    Image(systemName: "waveform")
+                        .foregroundStyle(.secondary)
+                    Text(name)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Button {
+                        viewModel.removeFile()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("ファイルを外す")
+                }
+                .font(.subheadline)
+                .padding(12)
+                .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+            } else {
+                Text("端末に保存した動画または音声を選びます。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var textInput: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextEditor(text: $viewModel.pastedText)
+                .frame(minHeight: 160)
+                .scrollContentBackground(.hidden)
+                .padding(12)
+                .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                .focused(focused)
+                .accessibilityLabel("字幕や記事の本文")
+
+            Text("字幕や記事の本文を貼り付けてください。端末内で処理されます。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
 
     private func handleFile(_ result: Result<URL, Error>) {
         importError = nil
         do {
             let original = try result.get()
-            viewModel.attach(file: try ImportedFiles.importSecurityScoped(original), displayName: original.lastPathComponent)
+            let imported = try ImportedFiles.importSecurityScoped(original)
+            viewModel.attach(file: imported, displayName: original.lastPathComponent)
         } catch {
             importError = "ファイルを読み込めませんでした。"
         }

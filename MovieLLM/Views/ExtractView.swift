@@ -3,89 +3,171 @@ import SwiftUI
 struct ExtractView: View {
     @ObservedObject var viewModel: ExtractViewModel
     @EnvironmentObject private var status: LLMStatus
+    @EnvironmentObject private var tutorial: TutorialController
     @FocusState private var focused: Bool
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                if case let .unavailable(reason) = status.availability {
-                    UnavailableBanner(reason: reason)
-                }
-                SourceInputView(viewModel: viewModel, focused: $focused)
-                instructionSection
-                runSection
-                ExtractResultView(viewModel: viewModel)
+        Group {
+            if viewModel.hasConversation {
+                ConversationView(viewModel: viewModel)
+            } else {
+                setupView
             }
-            .padding()
         }
-        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("動画ぬき出し")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if viewModel.hasConversation {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("新規") {
+                        viewModel.newConversation()
+                    }
+                }
+            }
+        }
         .onAppear { status.refresh() }
     }
 
-    // MARK: - 指示
+    private var setupView: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    if case let .unavailable(reason) = status.availability {
+                        UnavailableBanner(reason: reason)
+                    }
+                    SourceInputView(viewModel: viewModel, focused: $focused)
+                        .spotlightTarget(.source)
+                        .id(TutorialController.Step.source)
+
+                    instructionSection
+                        .spotlightTarget(.instruction)
+                        .id(TutorialController.Step.instruction)
+
+                    ExtractResultView(viewModel: viewModel)
+                }
+                .readableColumn()
+                .padding(.top, 16)
+                .padding(.bottom, 24)
+            }
+            .onChange(of: tutorial.isPresented) { _, presented in
+                if presented {
+                    focused = false
+                    scrollToStep(tutorial.currentStep, with: proxy)
+                }
+            }
+            .onChange(of: tutorial.currentStep) { _, step in
+                if tutorial.isPresented {
+                    focused = false
+                    scrollToStep(step, with: proxy)
+                }
+            }
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .safeAreaInset(edge: .bottom, spacing: 0) { runBar }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private func scrollToStep(_ step: TutorialController.Step, with proxy: ScrollViewProxy) {
+        switch step {
+        case .source:
+            withAnimation(.easeInOut(duration: 0.25)) {
+                proxy.scrollTo(TutorialController.Step.source, anchor: .top)
+            }
+        case .instruction:
+            withAnimation(.easeInOut(duration: 0.25)) {
+                proxy.scrollTo(TutorialController.Step.instruction, anchor: .center)
+            }
+        case .run, .history:
+            break
+        }
+    }
 
     private var instructionSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("取り出したいこと").font(.headline)
-            FlowLayout {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("取り出したいこと")
+                .font(.headline)
+
+            FlowLayout(spacing: 8) {
                 ForEach(ExtractionPreset.all) { preset in
-                    ChipButton(title: preset.title, isSelected: viewModel.instruction == preset.instruction) {
+                    ChipButton(
+                        title: preset.title,
+                        isSelected: viewModel.instruction == preset.instruction
+                    ) {
                         viewModel.apply(preset)
                     }
                 }
             }
+
             TextEditor(text: $viewModel.instruction)
-                .frame(minHeight: 90, maxHeight: 160)
-                .padding(4)
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                .frame(minHeight: 120)
+                .scrollContentBackground(.hidden)
+                .padding(12)
+                .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
                 .focused($focused)
+                .accessibilityLabel("取り出したいこと")
+
+            Text("ひな形を選ぶか、指示を入力してください。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
+        .sectionCard()
+        .disabled(viewModel.isRunning)
     }
 
-    // MARK: - 実行
+    private var runBar: some View {
+        VStack(spacing: 10) {
+            if case let .failed(message) = viewModel.phase {
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
-    private var runSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
             if viewModel.isRunning {
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     ProgressView()
-                    Text(viewModel.progressText ?? "").font(.subheadline).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("止める", role: .cancel) { viewModel.cancel() }
+                    Text(viewModel.progressText ?? "処理中…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Spacer(minLength: 8)
+                    Button("停止", role: .cancel) { viewModel.cancel() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
                 }
+                .accessibilityElement(children: .contain)
             } else {
                 Button {
                     focused = false
                     viewModel.start()
                 } label: {
-                    Label("ぬき出す", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
+                    Text("ぬき出す")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 44)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .buttonStyle(.glassProminent)
                 .disabled(!viewModel.canStart || !status.isAvailable)
-            }
-            if case let .failed(message) = viewModel.phase {
-                Label(message, systemImage: "exclamationmark.triangle.fill")
-                    .font(.subheadline)
-                    .foregroundStyle(.orange)
+                .spotlightTarget(.run)
             }
         }
+        .bottomActionBar()
     }
 }
 
-/// 端末内 AI が使えないときに、理由と対処を出す。
 struct UnavailableBanner: View {
     let reason: LLMUnavailableReason
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label(reason.title, systemImage: "exclamationmark.triangle.fill").font(.subheadline.bold())
-            Text(reason.guidance).font(.footnote)
+        VStack(alignment: .leading, spacing: 6) {
+            Label(reason.title, systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline.bold())
+            Text(reason.guidance)
+                .font(.footnote)
         }
         .foregroundStyle(.orange)
-        .padding()
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
     }
 }

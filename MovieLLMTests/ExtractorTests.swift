@@ -3,19 +3,21 @@ import XCTest
 
 @MainActor
 final class ExtractorTests: XCTestCase {
-    private func lines(_ count: Int, prefix: String = "字幕") -> [String] {
+    private func sampleLines(_ count: Int, prefix: String = "字幕") -> [String] {
         (1...count).map { "\(prefix)\($0)行目の内容です。" }
     }
 
-    func testShortTranscriptIsDoneInOneStreamedCall() async throws {
+    func testShortTranscriptStreamsDirectly() async throws {
         let llm = FakeLLM()
         llm.streamHandler = { _ in ["【材料】", "【材料】\n・玉ねぎ"] }
         var progress: [ExtractionProgress] = []
         var partials: [String] = []
 
         let result = try await Extractor(llm: llm).extract(
-            from: Transcript(segments: ["玉ねぎを切ります"]), instruction: "レシピだけ",
-            onProgress: { progress.append($0) }, onPartial: { partials.append($0) }
+            from: Transcript(segments: ["玉ねぎを切ります"]),
+            instruction: "レシピだけ",
+            onProgress: { progress.append($0) },
+            onPartial: { partials.append($0) }
         )
 
         XCTAssertEqual(result, "【材料】\n・玉ねぎ")
@@ -27,7 +29,7 @@ final class ExtractorTests: XCTestCase {
         XCTAssertTrue(llm.streamPrompts[0].contains("玉ねぎを切ります"))
     }
 
-    func testLongTranscriptIsReadInSectionsThenComposed() async throws {
+    func testLongTranscriptCondensesSectionsBeforeComposing() async throws {
         let llm = FakeLLM()
         llm.respondHandler = { prompt in prompt.contains("（1/") ? "・メモA" : "・メモB" }
         llm.streamHandler = { _ in ["最終"] }
@@ -36,8 +38,10 @@ final class ExtractorTests: XCTestCase {
         var progress: [ExtractionProgress] = []
 
         let result = try await extractor.extract(
-            from: Transcript(segments: lines(12)), instruction: "要点",
-            onProgress: { progress.append($0) }, onPartial: { _ in }
+            from: Transcript(segments: sampleLines(12)),
+            instruction: "要点",
+            onProgress: { progress.append($0) },
+            onPartial: { _ in }
         )
 
         let sections = llm.respondPrompts.count
@@ -46,41 +50,50 @@ final class ExtractorTests: XCTestCase {
         XCTAssertEqual(progress.first, .reading(current: 1, total: sections))
         XCTAssertEqual(progress.last, .composing)
         XCTAssertEqual(progress.count, sections + 1)
-        // 最終の整形には、区間のメモが渡る。字幕そのものは渡らない。
         XCTAssertTrue(llm.streamPrompts[0].contains("・メモA"))
         XCTAssertTrue(llm.streamPrompts[0].contains("・メモB"))
         XCTAssertFalse(llm.streamPrompts[0].contains("1行目の内容"))
     }
 
-    func testSectionsWithNothingRelevantAreDropped() async throws {
+    func testIrrelevantSectionsAreOmitted() async throws {
         let llm = FakeLLM()
         llm.respondHandler = { prompt in prompt.contains("（1/") ? "・大事なメモ" : "なし" }
         llm.streamHandler = { _ in ["完了"] }
         var extractor = Extractor(llm: llm)
         extractor.chunkCharacters = 60
 
-        _ = try await extractor.extract(from: Transcript(segments: lines(12)), instruction: "x", onProgress: { _ in }, onPartial: { _ in })
+        _ = try await extractor.extract(
+            from: Transcript(segments: sampleLines(12)),
+            instruction: "x",
+            onProgress: { _ in },
+            onPartial: { _ in }
+        )
 
         XCTAssertTrue(llm.streamPrompts[0].contains("・大事なメモ"))
         XCTAssertFalse(llm.streamPrompts[0].contains("なし"))
     }
 
-    func testThrowsWhenNoSectionHasRelevantInfo() async {
+    func testThrowsNothingFoundWhenAllSectionsReturnNone() async {
         let llm = FakeLLM()
         llm.respondHandler = { _ in "なし。" }
         var extractor = Extractor(llm: llm)
         extractor.chunkCharacters = 60
 
         do {
-            _ = try await extractor.extract(from: Transcript(segments: lines(12)), instruction: "x", onProgress: { _ in }, onPartial: { _ in })
-            XCTFail("エラーになるはずでした")
+            _ = try await extractor.extract(
+                from: Transcript(segments: sampleLines(12)),
+                instruction: "x",
+                onProgress: { _ in },
+                onPartial: { _ in }
+            )
+            XCTFail("Expected nothingFound")
         } catch {
             XCTAssertEqual(error as? ExtractionError, .nothingFound)
         }
         XCTAssertTrue(llm.streamPrompts.isEmpty)
     }
 
-    func testOversizedSectionIsSplitAndRetried() async throws {
+    func testSplitsSectionOnContextOverflow() async throws {
         let llm = FakeLLM()
         var failedOnce = false
         llm.respondHandler = { prompt in
@@ -94,7 +107,12 @@ final class ExtractorTests: XCTestCase {
         var extractor = Extractor(llm: llm)
         extractor.chunkCharacters = 60
 
-        let result = try await extractor.extract(from: Transcript(segments: lines(8)), instruction: "x", onProgress: { _ in }, onPartial: { _ in })
+        let result = try await extractor.extract(
+            from: Transcript(segments: sampleLines(8)),
+            instruction: "x",
+            onProgress: { _ in },
+            onPartial: { _ in }
+        )
 
         XCTAssertEqual(result, "完了")
         let firstSection = llm.respondPrompts[0]
@@ -102,7 +120,7 @@ final class ExtractorTests: XCTestCase {
         XCTAssertTrue(llm.respondPrompts[2].count < firstSection.count)
     }
 
-    func testLongNotesAreMergedBeforeComposing() async throws {
+    func testMergesNotesWhenExceedingLimit() async throws {
         let llm = FakeLLM()
         let longNote = String(repeating: "あ", count: 80)
         llm.respondHandler = { prompt in prompt.contains("まとめ直して") ? "・統合メモ" : longNote }
@@ -111,47 +129,73 @@ final class ExtractorTests: XCTestCase {
         extractor.chunkCharacters = 60
         extractor.noteCharacters = 200
 
-        _ = try await extractor.extract(from: Transcript(segments: lines(12)), instruction: "x", onProgress: { _ in }, onPartial: { _ in })
+        _ = try await extractor.extract(
+            from: Transcript(segments: sampleLines(12)),
+            instruction: "x",
+            onProgress: { _ in },
+            onPartial: { _ in }
+        )
 
         XCTAssertTrue(llm.respondPrompts.contains { $0.contains("まとめ直して") })
         XCTAssertTrue(llm.streamPrompts[0].count < 1200)
     }
 
-    func testEmptyTranscriptAndEmptyResultFail() async {
+    func testEmptyTranscriptAndEmptyOutputThrow() async {
         let llm = FakeLLM()
         do {
-            _ = try await Extractor(llm: llm).extract(from: Transcript(segments: []), instruction: "x", onProgress: { _ in }, onPartial: { _ in })
-            XCTFail()
+            _ = try await Extractor(llm: llm).extract(
+                from: Transcript(segments: []),
+                instruction: "x",
+                onProgress: { _ in },
+                onPartial: { _ in }
+            )
+            XCTFail("Expected emptyTranscript")
         } catch {
             XCTAssertEqual(error as? ExtractionError, .emptyTranscript)
         }
+
         do {
-            _ = try await Extractor(llm: llm).extract(from: Transcript(segments: ["a"]), instruction: "x", onProgress: { _ in }, onPartial: { _ in })
-            XCTFail()
+            _ = try await Extractor(llm: llm).extract(
+                from: Transcript(segments: ["a"]),
+                instruction: "x",
+                onProgress: { _ in },
+                onPartial: { _ in }
+            )
+            XCTFail("Expected nothingFound")
         } catch {
             XCTAssertEqual(error as? ExtractionError, .nothingFound)
         }
     }
 
-    func testLLMErrorsPropagate() async {
+    func testPropagatesLLMError() async {
         let llm = FakeLLM()
         llm.respondHandler = { _ in throw LLMError.guardrail }
         var extractor = Extractor(llm: llm)
         extractor.chunkCharacters = 60
+
         do {
-            _ = try await extractor.extract(from: Transcript(segments: lines(12)), instruction: "x", onProgress: { _ in }, onPartial: { _ in })
-            XCTFail()
+            _ = try await extractor.extract(
+                from: Transcript(segments: sampleLines(12)),
+                instruction: "x",
+                onProgress: { _ in },
+                onPartial: { _ in }
+            )
+            XCTFail("Expected guardrail error")
         } catch {
             XCTAssertEqual(error as? LLMError, .guardrail)
         }
     }
 
-    func testIsNone() {
-        for text in ["なし", "なし。", " なし ", "・なし", ""] { XCTAssertTrue(Extractor.isNone(text), text) }
-        for text in ["なしのみ", "・玉ねぎ"] { XCTAssertFalse(Extractor.isNone(text), text) }
+    func testIsNoneDetection() {
+        for text in ["なし", "なし。", " なし ", "・なし", ""] {
+            XCTAssertTrue(Extractor.isNone(text), text)
+        }
+        for text in ["なしのみ", "・玉ねぎ"] {
+            XCTAssertFalse(Extractor.isNone(text), text)
+        }
     }
 
-    func testHalvesPreferLineBreaks() {
+    func testHalvesSplitNearNewline() {
         XCTAssertEqual(Extractor.halves(of: "あいう\nえお"), ["あいう", "えお"])
         XCTAssertEqual(Extractor.halves(of: "あいうえ"), ["あい", "うえ"])
     }

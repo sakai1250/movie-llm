@@ -1,6 +1,5 @@
 import Foundation
 
-/// 「何を取り出すか」のひな形。選ぶと指示の欄に入り、あとから自由に書き換えられる。
 struct ExtractionPreset: Identifiable, Equatable {
     let title: String
     let instruction: String
@@ -28,14 +27,29 @@ struct ExtractionPreset: Identifiable, Equatable {
 
 enum Prompts {
     static let system = """
-    あなたは、動画の字幕・音声の文字起こし・Web ページの文章から、ユーザーが欲しい情報だけを取り出すアシスタントです。
-    - 元の文章に書かれていることだけを使う。推測や知識で付け足さない。
-    - 指示と関係ない部分は入れない。雑談、あいさつ、感想、家族や出演者の反応（「美味しい！」「夫が作ってくれました」など）、宣伝、チャンネル登録のお願いは捨てる。
-    - 字幕や文字起こしは音声認識なので、誤変換がある。文脈から明らかなものは直して書く。
-    - 日本語で、短く書く。見出しは【】で囲み、箇条書きは「・」、順番のあるものは「1.」を使う。Markdown の見出し（#）は使わない。
+    動画の字幕・音声の文字起こし・Web ページの本文から、指定された情報だけを抽出してください。
+    - 元の文章にある事実のみを使い、推測や外部知識で補わない。
+    - 指示と無関係な雑談、あいさつ、感想、出演者や家族の反応、宣伝、チャンネル登録の案内は省く。
+    - 音声認識による明らかな誤変換は、文脈から自然な表記に整える。
+    - 日本語で簡潔に書く。見出しは【】、箇条書きは「・」、手順は「1.」を使い、Markdown の見出し（#）は使わない。
     """
 
-    /// 元の文章が短く、1回で済む場合のプロンプト。
+    static let followUpSystem = """
+    元の文章に関する質問へ日本語で簡潔に回答してください。
+    元の文章にない事実を推測で補わず、確認できない場合はその旨を伝えてください。
+    直前の回答は文脈の把握のみに使い、事実の根拠にはしないでください。
+    """
+
+    static func followUpInstruction(question: String, previousAnswer: String) -> String {
+        """
+        直前の回答（文脈の参考）:
+        \(String(previousAnswer.prefix(300)))
+
+        質問: \(question)
+        元の文章を根拠に回答してください。情報がない場合は「元の文章では確認できません」と答えてください。
+        """
+    }
+
     static func single(instruction: String, transcript: String) -> String {
         """
         指示: \(instruction)
@@ -45,36 +59,33 @@ enum Prompts {
         """
     }
 
-    /// 長い文章を分けて読むときの、1区間ぶんのプロンプト。
     static func section(instruction: String, transcript: String, index: Int, total: Int) -> String {
         """
         指示: \(instruction)
 
-        次は元の文章の一部（\(index)/\(total)）です。この部分から、指示に関係する情報だけを、省略せず箇条書きのメモにしてください。関係する情報がなければ「なし」とだけ書いてください。
+        次は元の文章の一部（\(index)/\(total)）です。指示に関係する情報だけを省略せず箇条書きのメモにしてください。該当する情報がなければ「なし」とだけ書いてください。
 
         本文:
         \(transcript)
         """
     }
 
-    /// 区間ごとのメモを1つにまとめ直す（メモが長いとき）。
     static func merge(instruction: String, notes: String) -> String {
         """
         指示: \(instruction)
 
-        次は元の文章を区間ごとに読んだメモです。重複をなくし、情報を落とさずに、1つのメモにまとめ直してください。
+        次は区間ごとに抽出したメモです。重複を除き、情報を落とさずに1つのメモへまとめ直してください。
 
         メモ:
         \(notes)
         """
     }
 
-    /// メモから、ユーザーに見せる最終の形を作る。
     static func compose(instruction: String, notes: String) -> String {
         """
         指示: \(instruction)
 
-        次は元の文章を区間ごとに読んだメモです。重複をなくし、元の文章に出てきた順番を保って、指示どおりの形に整えてください。
+        次は区間ごとに抽出したメモです。重複を除き、元の順序を保って指示どおりの形に整えてください。
 
         メモ:
         \(notes)

@@ -2,7 +2,7 @@ import XCTest
 @testable import MovieLLM
 
 final class LocalLLMTests: XCTestCase {
-    func testEveryUnavailableReasonHasGuidance() {
+    func testUnavailableReasonsProvideDistinctTitlesAndGuidance() {
         let reasons: [LLMUnavailableReason] = [
             .deviceNotEligible, .appleIntelligenceNotEnabled, .modelNotReady, .unsupportedLanguage, .unknown,
         ]
@@ -13,13 +13,13 @@ final class LocalLLMTests: XCTestCase {
         XCTAssertEqual(Set(reasons.map(\.title)).count, reasons.count)
     }
 
-    func testUnavailableErrorMentionsReasonAndGuidance() {
+    func testUnavailableErrorIncludesReasonAndGuidance() {
         let message = LLMError.unavailable(.appleIntelligenceNotEnabled).errorDescription ?? ""
         XCTAssertTrue(message.contains("Apple Intelligence がオフ"))
         XCTAssertTrue(message.contains("設定"))
     }
 
-    func testEveryErrorHasAMessage() {
+    func testErrorDescriptionsAreNonEmpty() {
         let errors: [LLMError] = [
             .contextTooLong, .guardrail, .unsupportedLanguage, .modelNotReady, .busy, .decoding, .other("x"),
         ]
@@ -28,8 +28,9 @@ final class LocalLLMTests: XCTestCase {
         }
     }
 
-    func testPromptsAndPresetsAreNotEmpty() {
+    func testPromptsAndPresetsAreValid() {
         XCTAssertFalse(Prompts.system.isEmpty)
+        XCTAssertFalse(Prompts.followUpSystem.isEmpty)
         XCTAssertFalse(ExtractionPreset.all.isEmpty)
         for preset in ExtractionPreset.all {
             XCTAssertFalse(preset.title.isEmpty)
@@ -38,8 +39,7 @@ final class LocalLLMTests: XCTestCase {
         XCTAssertEqual(Set(ExtractionPreset.all.map(\.title)).count, ExtractionPreset.all.count)
     }
 
-    func testAppleIntelligenceAvailabilityDoesNotCrash() {
-        // 実機では利用可否が端末しだい。ここでは呼び出せて、値が返ることだけを確かめる。
+    func testAppleIntelligenceAvailabilityQuery() {
         switch AppleIntelligenceLLM().availability {
         case .available, .unavailable:
             break
@@ -47,7 +47,7 @@ final class LocalLLMTests: XCTestCase {
     }
 
     @MainActor
-    func testStatusRefreshFollowsTheModel() {
+    func testStatusRefreshUpdatesAvailability() {
         let llm = FakeLLM()
         llm.availability = .unavailable(.modelNotReady)
         let status = LLMStatus(llm: llm)

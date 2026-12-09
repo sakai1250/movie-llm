@@ -2,33 +2,39 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// ユーザーが選んだ動画・音声ファイルを、アプリの一時フォルダーに写して扱う。
-/// 選んだ元のファイルには手を加えず、使い終わった写しだけを消す。
 enum ImportedFiles {
     static let allowedTypes: [UTType] = [.movie, .audio]
+    private static let folderPrefix = "imports-"
 
-    /// 写しの置き場所を作って、そこへコピーする。
     static func copy(from source: URL) throws -> URL {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("imports-" + UUID().uuidString)
+        let folderName = folderPrefix + UUID().uuidString
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(folderName)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let destination = folder.appendingPathComponent(source.lastPathComponent)
         try FileManager.default.copyItem(at: source, to: destination)
         return destination
     }
 
-    /// ファイル App などから `fileImporter` で選んだ URL を取り込む。
     static func importSecurityScoped(_ url: URL) throws -> URL {
         let accessing = url.startAccessingSecurityScopedResource()
-        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        defer {
+            if accessing { url.stopAccessingSecurityScopedResource() }
+        }
         return try copy(from: url)
     }
 
     static func remove(_ copy: URL) {
-        try? FileManager.default.removeItem(at: copy.deletingLastPathComponent())
+        let folder = copy.deletingLastPathComponent().standardizedFileURL
+        let temp = FileManager.default.temporaryDirectory.standardizedFileURL
+        let name = folder.lastPathComponent
+        guard folder.deletingLastPathComponent().path == temp.path,
+              name.hasPrefix(folderPrefix),
+              UUID(uuidString: String(name.dropFirst(folderPrefix.count))) != nil
+        else { return }
+        try? FileManager.default.removeItem(at: folder)
     }
 }
 
-/// 写真ライブラリから選んだ動画。
 struct PickedMovie: Transferable {
     let url: URL
 
