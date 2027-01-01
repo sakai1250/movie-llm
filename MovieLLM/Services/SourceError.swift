@@ -1,8 +1,7 @@
 import Foundation
 
 enum SourceError: LocalizedError, Equatable {
-    case unplayable(String)
-    case noCaptions
+    case youtubeLink
     case network(String)
     case malformed
     case notHTML
@@ -16,16 +15,14 @@ enum SourceError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case let .unplayable(reason):
-            return "この動画の情報を取得できませんでした（\(reason)）。"
-        case .noCaptions:
-            return "この動画には字幕がありません。テキストを貼り付けるか、動画ファイルを選んでください。"
+        case .youtubeLink:
+            return "YouTube に移動するリンクは読み込めません。YouTube で文字起こしを開いて、「文章」に貼り付けてください。"
         case let .network(message):
             return "取得に失敗しました（\(message)）。通信環境を確認するか、テキストを貼り付けてください。"
         case .malformed:
             return "データの形式を読み取れませんでした。テキストを貼り付けてください。"
         case .notHTML:
-            return "Web ページではない URL です。ページまたは動画の URL を入力してください。"
+            return "Web ページではない URL です。ページの URL を入力してください。"
         case .emptyPage:
             return "ページから本文を読み取れませんでした。ログインが必要なページや動的に読み込まれるページには対応していません。テキストを貼り付けてください。"
         case .unsupportedFile:
@@ -45,11 +42,14 @@ enum SourceError: LocalizedError, Equatable {
 }
 
 extension URLSession {
-    func httpData(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    func httpData(
+        for request: URLRequest,
+        delegate: URLSessionTaskDelegate? = nil
+    ) async throws -> (Data, HTTPURLResponse) {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await self.data(for: request)
+            (data, response) = try await self.data(for: request, delegate: delegate)
         } catch is CancellationError {
             throw CancellationError()
         } catch {

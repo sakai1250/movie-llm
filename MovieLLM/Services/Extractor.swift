@@ -12,7 +12,7 @@ enum ExtractionError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .emptyTranscript:
-            return "字幕が空でした。"
+            return "文章が空でした。"
         case .nothingFound:
             return "指示に合う情報が見つかりませんでした。指示を変えてお試しください。"
         }
@@ -25,12 +25,41 @@ struct Extractor {
     private static let maxSplitDepth = 2
     private static let maxMergePasses = 4
 
-    let llm: LocalLLM
-    var systemPrompt = Prompts.system
-    var chunkCharacters = 1100
-    var noteCharacters = 1600
-    var sectionMaxTokens = 500
-    var finalMaxTokens = 900
+    let llm: LLMClient
+    var systemPrompt: String
+    var sectionPrompt: (String, String, Int, Int) -> String
+    var composePrompt: (String, String) -> String
+    var chunkCharacters: Int
+    var noteCharacters: Int
+    var sectionMaxTokens: Int
+    var finalMaxTokens: Int
+
+    init(
+        llm: LLMClient,
+        systemPrompt: String = Prompts.system,
+        sectionPrompt: @escaping (String, String, Int, Int) -> String = Prompts.section(instruction:transcript:index:total:),
+        composePrompt: @escaping (String, String) -> String = Prompts.compose(instruction:notes:)
+    ) {
+        self.llm = llm
+        self.systemPrompt = systemPrompt
+        self.sectionPrompt = sectionPrompt
+        self.composePrompt = composePrompt
+        let limits = llm.limits
+        self.chunkCharacters = limits.chunkCharacters
+        self.noteCharacters = limits.noteCharacters
+        self.sectionMaxTokens = limits.sectionMaxTokens
+        self.finalMaxTokens = limits.finalMaxTokens
+    }
+
+    /// Answers a question about a text that was already read.
+    static func followUp(llm: LLMClient) -> Extractor {
+        Extractor(
+            llm: llm,
+            systemPrompt: Prompts.followUpSystem,
+            sectionPrompt: Prompts.followUpSection(instruction:transcript:index:total:),
+            composePrompt: Prompts.single(instruction:transcript:)
+        )
+    }
 
     func extract(
         from transcript: Transcript,
@@ -52,7 +81,7 @@ struct Extractor {
             try Task.checkCancellation()
             onProgress(.reading(current: offset + 1, total: chunks.count))
             let note = try await condense(chunk, depth: 0) { text in
-                Prompts.section(instruction: instruction, transcript: text, index: offset + 1, total: chunks.count)
+                sectionPrompt(instruction, text, offset + 1, chunks.count)
             }
             if !Self.isNone(note) {
                 notes.append(note)
@@ -63,7 +92,7 @@ struct Extractor {
         let mergedNotes = try await mergeUntilFits(notes, instruction: instruction)
         try Task.checkCancellation()
         onProgress(.composing)
-        let prompt = Prompts.compose(instruction: instruction, notes: mergedNotes.joined(separator: "\n"))
+        let prompt = composePrompt(instruction, mergedNotes.joined(separator: "\n"))
         return try await streamFinal(prompt, onPartial: onPartial)
     }
 

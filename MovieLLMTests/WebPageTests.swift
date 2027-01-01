@@ -89,6 +89,30 @@ final class WebPageTests: XCTestCase {
         }
     }
 
+    func testRedirectToYouTubeIsRefused() {
+        XCTAssertNil(redirectTarget(to: "https://www.youtube.com/watch?v=dQw4w9WgXcQ").request)
+        XCTAssertTrue(redirectTarget(to: "https://youtu.be/dQw4w9WgXcQ").blocker.didBlock)
+    }
+
+    func testOtherRedirectsAreFollowed() {
+        let result = redirectTarget(to: "https://example.com/moved")
+        XCTAssertEqual(result.request?.url?.absoluteString, "https://example.com/moved")
+        XCTAssertFalse(result.blocker.didBlock)
+    }
+
+    private func redirectTarget(to address: String) -> (request: URLRequest?, blocker: YouTubeRedirectBlocker) {
+        let origin = URL(string: "https://short.example/abc")!
+        let blocker = YouTubeRedirectBlocker()
+        var followed: URLRequest?
+        blocker.urlSession(
+            .shared,
+            task: URLSession.shared.dataTask(with: origin),
+            willPerformHTTPRedirection: StubURLProtocol.response(url: origin, status: 301),
+            newRequest: URLRequest(url: URL(string: address)!)
+        ) { followed = $0 }
+        return (followed, blocker)
+    }
+
     func testFetchAndExtractPage() async throws {
         stubResponse("<title>カレー</title><body><p>玉ねぎを炒める</p><p>水を入れる</p></body>")
         let transcript = try await makeService().page(url: URL(string: "https://example.com/curry")!)

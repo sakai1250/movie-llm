@@ -46,8 +46,8 @@ final class ExtractViewModel: ObservableObject {
     enum Source: Equatable {
         case pasted(String)
         case file(URL)
-        case youtube(String)
         case web(URL)
+        case youtube(URL)
     }
 
     private struct ActiveExtraction {
@@ -79,8 +79,11 @@ final class ExtractViewModel: ObservableObject {
     @Published private(set) var history: [SavedSession] = []
     @Published private(set) var currentSessionID: UUID?
 
-    private let llm: LocalLLM
-    private let youtube: TranscriptFetching
+    let voice: VoiceInputController
+
+    /// Read once per extraction or answer, so switching the AI never affects one in progress.
+    private let currentLLM: @MainActor () -> LLMClient
+    private let currentVideoReader: @MainActor () -> YouTubeVideoReading
     private let web: WebPageFetching
     private let speech: MediaTranscribing
     private let sessions: SessionStoring
@@ -90,16 +93,21 @@ final class ExtractViewModel: ObservableObject {
     private var currentSessionTitle: String?
     private var activeExtraction: ActiveExtraction?
     private var pendingAnswer: PendingAnswer?
+    /// The last video Gemini read. A retry after a failed extraction reuses it,
+    /// so the same video is not sent and counted against the user's quota twice.
+    private var lastVideo: (page: URL, transcript: Transcript)?
 
     init(
-        llm: LocalLLM,
-        youtube: TranscriptFetching,
+        llm: @autoclosure @escaping @MainActor () -> LLMClient,
         web: WebPageFetching,
         speech: MediaTranscribing,
-        sessions: SessionStoring = InMemorySessionStore()
+        video: @autoclosure @escaping @MainActor () -> YouTubeVideoReading = NoVideoReader(),
+        sessions: SessionStoring = InMemorySessionStore(),
+        voice: VoiceInputController? = nil
     ) {
-        self.llm = llm
-        self.youtube = youtube
+        self.currentLLM = llm
+        self.currentVideoReader = video
+        self.voice = voice ?? VoiceInputController { MicrophoneTranscriber() }
         self.web = web
         self.speech = speech
         self.sessions = sessions
@@ -114,10 +122,24 @@ final class ExtractViewModel: ObservableObject {
         case .file:
             return attachedFile.map(Source.file)
         case .url:
-            if let id = YouTubeURL.videoID(from: urlText) { return .youtube(id) }
-            if let url = WebURL.url(from: urlText) { return .web(url) }
-            return nil
+            // The app never reads YouTube itself. Gemini reads a video when the user saved a key;
+            // otherwise the user pastes the transcript.
+            if let video = youtubeVideo {
+                return currentVideoReader().isReady ? .youtube(video) : nil
+            }
+            guard youtubePage == nil else { return nil }
+            return WebURL.url(from: urlText).map(Source.web)
         }
+    }
+
+    var youtubePage: URL? {
+        inputKind == .url ? YouTubeURL.page(from: urlText) : nil
+    }
+
+    /// The address of one video, which Gemini can read. Channels and playlists have none.
+    var youtubeVideo: URL? {
+        guard let page = youtubePage, YouTubeURL.videoID(from: urlText) != nil else { return nil }
+        return page
     }
 
     var hasConversation: Bool { threadTranscript != nil && !messages.isEmpty }
@@ -149,6 +171,7 @@ final class ExtractViewModel: ObservableObject {
     }
 
     func apply(_ preset: ExtractionPreset) {
+        voice.abort()
         instruction = preset.instruction
     }
 
@@ -168,6 +191,7 @@ final class ExtractViewModel: ObservableObject {
 
     func start() {
         guard canStart, let source else { return }
+        voice.abort()
         let request = instruction.trimmed
         let id = UUID()
         phase = .loading("準備しています…")
@@ -187,6 +211,8 @@ final class ExtractViewModel: ObservableObject {
 
     func ask() {
         guard canAsk, let transcript = threadTranscript else { return }
+        voice.abort()
+        let llm = currentLLM()
         if case let .unavailable(reason) = llm.availability {
             answerError = LLMError.unavailable(reason).errorDescription
             return
@@ -208,6 +234,7 @@ final class ExtractViewModel: ObservableObject {
                 question: question,
                 previousAnswer: previousAnswer,
                 transcript: transcript,
+                llm: llm,
                 id: message.id
             )
         }
@@ -221,6 +248,7 @@ final class ExtractViewModel: ObservableObject {
     }
 
     func newConversation() {
+        voice.abort()
         cancelAnswer()
         cancel()
         releaseAttachedFile()
@@ -231,6 +259,7 @@ final class ExtractViewModel: ObservableObject {
         questionText = ""
         answerError = nil
         threadTranscript = nil
+        lastVideo = nil
         currentSessionID = nil
         currentSessionTitle = nil
         messages = []
@@ -240,6 +269,7 @@ final class ExtractViewModel: ObservableObject {
     }
 
     func resume(_ session: SavedSession) {
+        voice.abort()
         cancelAnswer()
         cancel()
         releaseAttachedFile()
@@ -329,6 +359,7 @@ final class ExtractViewModel: ObservableObject {
         result = ""
         sourceTitle = nil
 
+        let llm = currentLLM()
         if case let .unavailable(reason) = llm.availability {
             phase = .failed(LLMError.unavailable(reason).errorDescription ?? reason.title)
             return
@@ -362,9 +393,12 @@ final class ExtractViewModel: ObservableObject {
             result = text
             threadTranscript = transcript
             currentSessionID = UUID()
+            // A file that is attached but was not the source must not name the session.
+            var fileName: String?
+            if case .file = source { fileName = attachedFileName }
             currentSessionTitle = SavedSession.makeTitle(
                 transcript: transcript,
-                fileName: attachedFileName,
+                fileName: fileName,
                 urlText: urlText
             )
             messages = [
@@ -383,6 +417,7 @@ final class ExtractViewModel: ObservableObject {
             phase = .failed(error.errorDescription ?? "文章を用意できませんでした。")
         } catch {
             guard isCurrentExtraction(id), !Task.isCancelled else { return }
+            result = ""
             phase = .failed(error.localizedDescription)
         }
     }
@@ -391,15 +426,18 @@ final class ExtractViewModel: ObservableObject {
         switch source {
         case let .pasted(text):
             return Transcript(pasted: text)
-        case let .youtube(id):
-            phase = .loading("字幕を取得しています…")
-            return try await youtube.transcript(videoID: id)
         case let .web(url):
             phase = .loading("ページを読み込んでいます…")
             return try await web.page(url: url)
         case let .file(url):
             phase = .loading("音声を文字に起こしています（初回は準備に時間がかかります）…")
             return try await speech.transcribe(fileURL: url)
+        case let .youtube(url):
+            if let lastVideo, lastVideo.page == url { return lastVideo.transcript }
+            phase = .loading("Gemini が動画を読んでいます。数分かかることがあります。アプリは開いたままにしてください。")
+            let transcript = try await currentVideoReader().transcript(of: url)
+            lastVideo = (url, transcript)
+            return transcript
         }
     }
 
@@ -407,9 +445,10 @@ final class ExtractViewModel: ObservableObject {
         question: String,
         previousAnswer: String,
         transcript: Transcript,
+        llm: LLMClient,
         id: UUID
     ) async {
-        let extractor = Extractor(llm: llm, systemPrompt: Prompts.followUpSystem)
+        let extractor = Extractor.followUp(llm: llm)
         let instruction = Prompts.followUpInstruction(question: question, previousAnswer: previousAnswer)
 
         do {

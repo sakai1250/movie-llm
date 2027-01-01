@@ -27,11 +27,11 @@ final class TutorialController: ObservableObject {
         var message: String {
             switch self {
             case .source:
-                return "YouTube や記事の URL、端末内の動画・音声ファイル、またはコピーした文章から入力元を選べます。"
+                return "記事の URL、端末内の動画・音声ファイル、コピーした文章から選べます。YouTube は文字起こしを貼り付けて使います。"
             case .instruction:
                 return "「レシピ」「要点」などのひな形をタップするか、欲しい情報を自分の言葉で入力します。"
             case .run:
-                return "処理はすべて端末内で完結します。抽出が終わったあとは、同じ画面で元の文章に追加質問もできます。"
+                return "はじめは端末内の AI だけで処理します。抽出が終わったあとは、同じ画面で元の文章に追加質問もできます。"
             case .history:
                 return "抽出結果は自動で保存されます。右上の履歴ボタンから過去のセッションを開いて再開できます。"
             }

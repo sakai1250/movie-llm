@@ -5,6 +5,7 @@ struct ConversationView: View {
 
     @ObservedObject var viewModel: ExtractViewModel
     @EnvironmentObject private var status: LLMStatus
+    @EnvironmentObject private var ai: AISettings
     @FocusState private var questionFocused: Bool
     @State private var copiedMessageID: UUID?
 
@@ -142,6 +143,11 @@ struct ConversationView: View {
                     .foregroundStyle(.orange)
             }
 
+            if ai.engine == .claude {
+                SendNotice(text: "\(ai.model.displayName) を使います。文章を Anthropic に送信します。")
+            }
+            VoiceInputStatus(field: .question, voice: viewModel.voice)
+
             HStack(alignment: .bottom, spacing: 10) {
                 TextField("追加で質問", text: $viewModel.questionText, axis: .vertical)
                     .lineLimit(1...4)
@@ -162,6 +168,7 @@ struct ConversationView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.large)
                 } else {
+                    VoiceInputButton(field: .question, viewModel: viewModel, voice: viewModel.voice)
                     Button(action: send) {
                         Image(systemName: "arrow.up")
                             .font(.headline)
