@@ -13,7 +13,15 @@ struct WebPageService: WebPageFetching {
         request.setValue("text/html,application/xhtml+xml", forHTTPHeaderField: "Accept")
         request.setValue("ja,en;q=0.8", forHTTPHeaderField: "Accept-Language")
 
-        let (data, http) = try await session.httpData(for: request)
+        let blocker = YouTubeRedirectBlocker()
+        let data: Data
+        let http: HTTPURLResponse
+        do {
+            (data, http) = try await session.httpData(for: request, delegate: blocker)
+        } catch {
+            if blocker.didBlock { throw SourceError.youtubeLink }
+            throw error
+        }
         let contentType = http.value(forHTTPHeaderField: "Content-Type")
         if let lower = contentType?.lowercased(), !lower.contains("html"), !lower.hasPrefix("text/") {
             throw SourceError.notHTML
@@ -35,6 +43,26 @@ struct WebPageService: WebPageFetching {
             total += line.count + 1
         }
         return result
+    }
+}
+
+/// Stops a short link or other redirect from leading the app to a YouTube page.
+final class YouTubeRedirectBlocker: NSObject, URLSessionTaskDelegate {
+    private(set) var didBlock = false
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        if let url = request.url, YouTubeURL.isYouTube(url) {
+            didBlock = true
+            completionHandler(nil)
+        } else {
+            completionHandler(request)
+        }
     }
 }
 

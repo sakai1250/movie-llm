@@ -1,7 +1,7 @@
 import Foundation
 @testable import MovieLLM
 
-final class FakeLLM: LocalLLM {
+final class FakeLLM: LLMClient {
     var availability: LLMAvailability = .available
     var respondHandler: (String) async throws -> String = { _ in "" }
     var streamHandler: (String) -> [String] = { _ in [] }
@@ -28,14 +28,6 @@ final class FakeLLM: LocalLLM {
     }
 }
 
-struct FakeFetcher: TranscriptFetching {
-    var result: Result<Transcript, Error>
-
-    func transcript(videoID: String) async throws -> Transcript {
-        try result.get()
-    }
-}
-
 final class FakeWebFetcher: WebPageFetching {
     var result: Result<Transcript, Error> = .success(Transcript(segments: ["ページの本文"]))
     private(set) var requested: [URL] = []
@@ -54,6 +46,24 @@ final class FakeSpeech: MediaTranscribing {
         requested.append(fileURL)
         return try result.get()
     }
+}
+
+final class FakeVideoReader: YouTubeVideoReading {
+    var isReady = true
+    var result: Result<Transcript, Error> = .success(Transcript(segments: ["動画で話している内容"]))
+    private(set) var requested: [URL] = []
+
+    func transcript(of page: URL) async throws -> Transcript {
+        requested.append(page)
+        return try result.get()
+    }
+}
+
+final class MemoryKeyStore: APIKeyStoring {
+    var key: String?
+    func read() -> String? { key }
+    func write(_ key: String) throws { self.key = key }
+    func delete() { key = nil }
 }
 
 @MainActor

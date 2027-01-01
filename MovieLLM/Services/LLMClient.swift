@@ -10,6 +10,7 @@ enum LLMUnavailableReason: Equatable, Sendable {
     case appleIntelligenceNotEnabled
     case modelNotReady
     case unsupportedLanguage
+    case missingAPIKey
     case unknown
 
     var title: String {
@@ -18,6 +19,7 @@ enum LLMUnavailableReason: Equatable, Sendable {
         case .appleIntelligenceNotEnabled: return "Apple Intelligence がオフです"
         case .modelNotReady: return "モデルを準備中です"
         case .unsupportedLanguage: return "この言語に対応していません"
+        case .missingAPIKey: return "API キーが必要です"
         case .unknown: return "モデルを利用できません"
         }
     }
@@ -32,6 +34,8 @@ enum LLMUnavailableReason: Equatable, Sendable {
             return "モデルをダウンロード中かもしれません。Wi-Fi と電源につないで、しばらくしてから開き直してください。"
         case .unsupportedLanguage:
             return "「設定」アプリの「Apple Intelligence と Siri」で対応言語を選んでください。"
+        case .missingAPIKey:
+            return "「設定」で Claude の API キーを保存してください。"
         case .unknown:
             return "端末の設定を確認してから、もう一度お試しください。"
         }
@@ -70,26 +74,47 @@ enum LLMError: LocalizedError, Equatable {
     }
 }
 
-protocol LocalLLM {
+/// How much text one request may carry, and how long its answer may be.
+struct LLMLimits: Equatable, Sendable {
+    let chunkCharacters: Int
+    let noteCharacters: Int
+    let sectionMaxTokens: Int
+    let finalMaxTokens: Int
+
+    static let onDevice = LLMLimits(
+        chunkCharacters: 1100, noteCharacters: 1600, sectionMaxTokens: 500, finalMaxTokens: 900
+    )
+    /// Thinking counts toward the output limit, so it needs far more room than the visible answer.
+    static let cloud = LLMLimits(
+        chunkCharacters: 200_000, noteCharacters: 60_000, sectionMaxTokens: 16_000, finalMaxTokens: 16_000
+    )
+}
+
+protocol LLMClient {
     var availability: LLMAvailability { get }
+    var limits: LLMLimits { get }
     func respond(system: String, prompt: String, maxTokens: Int) async throws -> String
     func stream(system: String, prompt: String, maxTokens: Int) -> AsyncThrowingStream<String, Error>
+}
+
+extension LLMClient {
+    var limits: LLMLimits { .onDevice }
 }
 
 @MainActor
 final class LLMStatus: ObservableObject {
     @Published private(set) var availability: LLMAvailability
 
-    private let llm: LocalLLM
+    private let currentLLM: @MainActor () -> LLMClient
 
-    init(llm: LocalLLM) {
-        self.llm = llm
-        self.availability = llm.availability
+    init(llm: @autoclosure @escaping @MainActor () -> LLMClient) {
+        self.currentLLM = llm
+        self.availability = llm().availability
     }
 
     var isAvailable: Bool { availability == .available }
 
     func refresh() {
-        availability = llm.availability
+        availability = currentLLM().availability
     }
 }

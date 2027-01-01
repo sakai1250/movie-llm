@@ -3,6 +3,7 @@ import SwiftUI
 struct ExtractView: View {
     @ObservedObject var viewModel: ExtractViewModel
     @EnvironmentObject private var status: LLMStatus
+    @EnvironmentObject private var ai: AISettings
     @EnvironmentObject private var tutorial: TutorialController
     @FocusState private var focused: Bool
 
@@ -26,6 +27,10 @@ struct ExtractView: View {
             }
         }
         .onAppear { status.refresh() }
+        // Locking the screen suspends the app and drops a long request, such as Gemini reading a video.
+        .onChange(of: viewModel.isRunning) { _, running in
+            UIApplication.shared.isIdleTimerDisabled = running
+        }
     }
 
     private var setupView: some View {
@@ -106,9 +111,12 @@ struct ExtractView: View {
                 .focused($focused)
                 .accessibilityLabel("取り出したいこと")
 
-            Text("ひな形を選ぶか、指示を入力してください。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            VoiceInputBar(
+                field: .instruction,
+                hint: "ひな形を選ぶか、指示を入力してください。マイクで話しても入力できます。",
+                viewModel: viewModel,
+                voice: viewModel.voice
+            )
         }
         .sectionCard()
         .disabled(viewModel.isRunning)
@@ -129,7 +137,7 @@ struct ExtractView: View {
                     Text(viewModel.progressText ?? "処理中…")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                        .lineLimit(3)
                     Spacer(minLength: 8)
                     Button("停止", role: .cancel) { viewModel.cancel() }
                         .buttonStyle(.bordered)
@@ -149,9 +157,28 @@ struct ExtractView: View {
                 .buttonStyle(.glassProminent)
                 .disabled(!viewModel.canStart || !status.isAvailable)
                 .spotlightTarget(.run)
+
+                if case .youtube = viewModel.source {
+                    SendNotice(text: "\(ai.videoModel.displayName) が動画を読み取ります。動画の URL を Google に送信します。")
+                }
+                if ai.engine == .claude {
+                    SendNotice(text: "\(ai.model.displayName) を使います。文章を Anthropic に送信します。")
+                }
             }
         }
         .bottomActionBar()
+    }
+}
+
+/// Reminds the user that the next action sends something off the device.
+struct SendNotice: View {
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: "icloud.and.arrow.up")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -164,6 +191,10 @@ struct UnavailableBanner: View {
                 .font(.subheadline.bold())
             Text(reason.guidance)
                 .font(.footnote)
+            if reason == .deviceNotEligible {
+                Text("Claude の API キーをお持ちなら、「設定」の「使う AI」で Claude を選ぶとこの端末でも使えます。")
+                    .font(.footnote)
+            }
         }
         .foregroundStyle(.orange)
         .padding(16)

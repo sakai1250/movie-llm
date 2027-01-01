@@ -8,6 +8,7 @@ struct MovieLLMApp: App {
         WindowGroup {
             RootView()
                 .environmentObject(container)
+                .environmentObject(container.ai)
                 .environmentObject(container.llmStatus)
                 .environmentObject(container.tutorial)
         }

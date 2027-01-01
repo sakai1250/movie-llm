@@ -5,7 +5,7 @@ struct RootView: View {
     @EnvironmentObject private var status: LLMStatus
     @EnvironmentObject private var tutorial: TutorialController
     @Environment(\.scenePhase) private var scenePhase
-    @State private var showHistory = ProcessInfo.processInfo.environment["APPSTORE_SCENE"] == "4"
+    @State private var showHistory = false
     @State private var showSettings = false
 
     var body: some View {
@@ -48,8 +48,12 @@ struct RootView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
+            switch phase {
+            case .active:
+                container.ai.refresh()
                 status.refresh()
+            case .background: container.extract.voice.finish()
+            default: break
             }
         }
     }

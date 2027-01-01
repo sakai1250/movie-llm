@@ -36,32 +36,34 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(transcript.text, "一行目\n二行目")
     }
 
-    func testParsesParagraphCaptionXML() {
-        let xml = """
-        <?xml version="1.0" encoding="utf-8" ?><timedtext format="3"><body>
-        <p t="0" d="1000">玉ねぎを<s>切り</s>ます</p>
-        <p t="1000" d="1000">[音楽]</p>
-        <p t="2000" d="1000">♪ ラララ ♪</p>
-        <p t="3000" d="1000">
-        </p>
-        <p t="4000" d="1000">塩&amp;#39;こしょう&amp;quot;少々</p>
-        <p t="5000" d="1000">一行目
-        二行目</p>
-        </body></timedtext>
-        """
-        XCTAssertEqual(
-            CaptionParser.segments(fromXML: Data(xml.utf8)),
-            ["玉ねぎを切ります", "塩'こしょう\"少々", "一行目 二行目"]
-        )
+    func testPastedVideoTranscriptDropsTimestampLines() {
+        let transcript = Transcript(pasted: "0:00\n玉ねぎを切ります\n0:05\n塩を少々\n1:02:03\n煮込みます")
+        XCTAssertEqual(transcript.segments, ["玉ねぎを切ります", "塩を少々", "煮込みます"])
     }
 
-    func testParsesLegacyTextCaptionXML() {
-        let xml = #"<transcript><text start="0" dur="1">ひとつめ</text><text start="1" dur="1">ふたつめ</text></transcript>"#
-        XCTAssertEqual(CaptionParser.segments(fromXML: Data(xml.utf8)), ["ひとつめ", "ふたつめ"])
+    func testPastedVideoTranscriptDropsLeadingTimestamps() {
+        let transcript = Transcript(pasted: "0:00 こんにちは\n0:05 玉ねぎを切ります\n0:12 塩を少々")
+        XCTAssertEqual(transcript.segments, ["こんにちは", "玉ねぎを切ります", "塩を少々"])
     }
 
-    func testInvalidXMLReturnsEmptySegments() {
-        XCTAssertTrue(CaptionParser.segments(fromXML: Data("not xml".utf8)).isEmpty)
+    func testPastedScheduleKeepsItsTimes() {
+        let lines = ["9:00 集合", "10:30 出発", "12:00 昼食", "18:00 解散"]
+        XCTAssertEqual(Transcript(pasted: lines.joined(separator: "\n")).segments, lines)
+    }
+
+    func testPastedRatioInsideATranscriptSurvives() {
+        let transcript = Transcript(pasted: "0:00\n1:10 の割合で割ります\n0:30\n混ぜます\n1:20\n完成です")
+        XCTAssertEqual(transcript.segments, ["1:10 の割合で割ります", "混ぜます", "完成です"])
+    }
+
+    func testSourceErrorDescriptionsAreNonEmpty() {
+        let errors: [SourceError] = [
+            .youtubeLink, .network("x"), .malformed, .notHTML, .emptyPage, .unsupportedFile, .noAudio,
+            .noSpeech, .speechUnavailable, .speechLanguageUnsupported, .speechFailed("x"),
+        ]
+        for error in errors {
+            XCTAssertFalse((error.errorDescription ?? "").isEmpty)
+        }
     }
 
     func testChunksStayWithinMaxLength() {

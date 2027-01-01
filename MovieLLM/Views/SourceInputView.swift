@@ -5,6 +5,9 @@ struct SourceInputView: View {
     @ObservedObject var viewModel: ExtractViewModel
     var focused: FocusState<Bool>.Binding
 
+    /// Observed so the YouTube guide changes as soon as a Gemini key is saved or deleted.
+    @EnvironmentObject private var ai: AISettings
+
     @State private var photoItem: PhotosPickerItem?
     @State private var showFileImporter = false
     @State private var importError: String?
@@ -47,7 +50,7 @@ struct SourceInputView: View {
     private var urlInput: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                TextField("YouTube や記事の URL", text: $viewModel.urlText)
+                TextField("記事や YouTube の URL", text: $viewModel.urlText)
                     .keyboardType(.URL)
                     .textContentType(.URL)
                     .textInputAutocapitalization(.never)
@@ -83,16 +86,27 @@ struct SourceInputView: View {
                 .accessibilityLabel("URL を貼り付け")
             }
 
-            if !viewModel.urlText.trimmed.isEmpty && viewModel.source == nil {
+            if let page = viewModel.youtubePage {
+                YouTubeGuideView(page: page, reading: videoReading) {
+                    viewModel.inputKind = .text
+                }
+            } else if !viewModel.urlText.trimmed.isEmpty && viewModel.source == nil {
                 Label("URL を確認してください。", systemImage: "info.circle")
                     .font(.footnote)
                     .foregroundStyle(.orange)
             } else {
-                Text("YouTube は字幕を取得し、その他の URL はページ本文を読み取ります。")
+                Text(ai.hasVideoKey
+                    ? "Web ページは本文を読み取ります。YouTube の動画は Gemini が読み取ります。"
+                    : "Web ページは本文を読み取ります。YouTube の URL には、文字起こしの使い方を案内します。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var videoReading: YouTubeGuideView.VideoReading {
+        guard viewModel.youtubeVideo != nil else { return .notOneVideo }
+        return ai.hasVideoKey ? .ready : .needsKey
     }
 
     private var fileInput: some View {
@@ -149,11 +163,14 @@ struct SourceInputView: View {
                 .padding(12)
                 .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
                 .focused(focused)
-                .accessibilityLabel("字幕や記事の本文")
+                .accessibilityLabel("文字起こしや記事の本文")
 
-            Text("字幕や記事の本文を貼り付けてください。端末内で処理されます。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            VoiceInputBar(
+                field: .sourceText,
+                hint: "YouTube の文字起こしや記事の本文を貼り付けるか、マイクで話してください。",
+                viewModel: viewModel,
+                voice: viewModel.voice
+            )
         }
     }
 

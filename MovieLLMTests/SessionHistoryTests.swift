@@ -5,18 +5,22 @@ import XCTest
 final class SessionHistoryTests: XCTestCase {
     private func makeViewModel(
         llm: FakeLLM = FakeLLM(),
-        transcript: Result<Transcript, Error> = .success(Transcript(title: "肉じゃが", segments: ["じゃがいもを切る", "醤油は大さじ2"])),
-        web: FakeWebFetcher = FakeWebFetcher(),
+        web: FakeWebFetcher? = nil,
         speech: FakeSpeech = FakeSpeech(),
         sessions: SessionStoring = InMemorySessionStore()
     ) -> ExtractViewModel {
         ExtractViewModel(
             llm: llm,
-            youtube: FakeFetcher(result: transcript),
-            web: web,
+            web: web ?? Self.nikujagaPage(),
             speech: speech,
             sessions: sessions
         )
+    }
+
+    private static func nikujagaPage() -> FakeWebFetcher {
+        let web = FakeWebFetcher()
+        web.result = .success(Transcript(title: "肉じゃが", segments: ["じゃがいもを切る", "醤油は大さじ2"]))
+        return web
     }
 
     func testFileSessionStorePersistsAndSortsByUpdatedAt() throws {
@@ -59,7 +63,7 @@ final class SessionHistoryTests: XCTestCase {
         let llm = FakeLLM()
         llm.streamHandler = { _ in ["【材料】\n・じゃがいも"] }
         let vm = makeViewModel(llm: llm, sessions: store)
-        vm.urlText = "https://youtu.be/dQw4w9WgXcQ"
+        vm.urlText = "https://example.com/nikujaga"
 
         vm.start()
         await waitUntil { vm.hasConversation }

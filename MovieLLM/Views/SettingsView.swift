@@ -4,12 +4,17 @@ struct SettingsView: View {
     var onReplayTutorial: (() -> Void)?
 
     @EnvironmentObject private var status: LLMStatus
+    @EnvironmentObject private var ai: AISettings
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             Form {
-                modelSection
+                AISettingsSection(settings: ai)
+                if ai.engine == .onDevice {
+                    modelSection
+                }
+                VideoSettingsSection(settings: ai)
                 guideSection
                 aboutSection
             }
@@ -41,8 +46,6 @@ struct SettingsView: View {
             }
         } header: {
             Text("Apple Intelligence")
-        } footer: {
-            Text("文章の整理はすべて端末内で処理され、外部には送信されません（YouTube の字幕取得時のみ動画 ID を送信します）。")
         }
     }
 

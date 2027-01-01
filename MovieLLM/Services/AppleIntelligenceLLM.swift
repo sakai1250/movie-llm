@@ -1,7 +1,7 @@
 import Foundation
 import FoundationModels
 
-struct AppleIntelligenceLLM: LocalLLM {
+struct AppleIntelligenceLLM: LLMClient {
     var availability: LLMAvailability {
         switch SystemLanguageModel.default.availability {
         case .available:

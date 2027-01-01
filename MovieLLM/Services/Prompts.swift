@@ -40,13 +40,36 @@ enum Prompts {
     直前の回答は文脈の把握のみに使い、事実の根拠にはしないでください。
     """
 
+    private static let pointingWords = "それ|これ|あれ|その|この|あの|そこ|ここ|そう"
+
+    // The model tends to repeat the previous answer as if it were in the text,
+    // so it only sees that answer when the question points back at it.
     static func followUpInstruction(question: String, previousAnswer: String) -> String {
-        """
-        直前の回答（文脈の参考）:
+        guard question.range(of: pointingWords, options: .regularExpression) != nil else {
+            return """
+            質問: \(question)
+            元の文章を根拠に回答してください。
+            """
+        }
+        return """
+        直前の回答（「それ」などが何を指すかを知るためだけに使う。内容は誤っていることがある）:
         \(String(previousAnswer.prefix(300)))
 
         質問: \(question)
-        元の文章を根拠に回答してください。情報がない場合は「元の文章では確認できません」と答えてください。
+        本文を根拠に回答してください。
+        """
+    }
+
+    // Long texts are searched part by part. Asking for quotes keeps a part with
+    // no answer from turning into a note such as "駐車場はなし".
+    static func followUpSection(instruction: String, transcript: String, index: Int, total: Int) -> String {
+        """
+        \(instruction)
+
+        次は元の文章の一部（\(index)/\(total)）です。質問の答えになる文があれば、その文をそのまま書き写してください。なければ「なし」とだけ書いてください。
+
+        本文:
+        \(transcript)
         """
     }
 

@@ -186,6 +186,53 @@ final class ExtractorTests: XCTestCase {
         }
     }
 
+    func testShortFollowUpDoesNotOfferTheModelARefusal() async throws {
+        let llm = FakeLLM()
+        llm.streamHandler = { _ in ["3個です"] }
+        let instruction = Prompts.followUpInstruction(question: "卵は何個？", previousAnswer: "材料の一覧")
+
+        _ = try await Extractor.followUp(llm: llm).extract(
+            from: Transcript(segments: ["卵3個を使います"]),
+            instruction: instruction,
+            onProgress: { _ in },
+            onPartial: { _ in }
+        )
+
+        XCTAssertTrue(llm.streamPrompts[0].contains("卵は何個？"))
+        XCTAssertTrue(llm.streamPrompts[0].contains("卵3個を使います"))
+        XCTAssertFalse(llm.streamPrompts[0].contains("確認できません"))
+    }
+
+    func testLongFollowUpQuotesSectionsThenAnswersTheQuestion() async throws {
+        let llm = FakeLLM()
+        llm.respondHandler = { prompt in prompt.contains("（1/") ? "字幕1行目の内容です。" : "なし" }
+        llm.streamHandler = { _ in ["回答"] }
+        var extractor = Extractor.followUp(llm: llm)
+        extractor.chunkCharacters = 60
+
+        _ = try await extractor.extract(
+            from: Transcript(segments: sampleLines(12)),
+            instruction: Prompts.followUpInstruction(question: "何行目？", previousAnswer: ""),
+            onProgress: { _ in },
+            onPartial: { _ in }
+        )
+
+        XCTAssertGreaterThan(llm.respondPrompts.count, 1)
+        XCTAssertTrue(llm.respondPrompts.allSatisfy { $0.contains("そのまま書き写して") })
+        XCTAssertTrue(llm.streamPrompts[0].contains("何行目？"))
+        XCTAssertTrue(llm.streamPrompts[0].contains("本文:\n字幕1行目の内容です。"))
+        XCTAssertFalse(llm.streamPrompts[0].contains("区間ごとに抽出したメモ"))
+    }
+
+    func testFollowUpCarriesThePreviousAnswerOnlyWhenTheQuestionPointsBack() {
+        let plain = Prompts.followUpInstruction(question: "価格は？", previousAnswer: "価格は5000円です")
+        XCTAssertFalse(plain.contains("5000円"))
+
+        let pointing = Prompts.followUpInstruction(question: "それはいつ払う？", previousAnswer: "参加費は3000円です")
+        XCTAssertTrue(pointing.contains("参加費は3000円です"))
+        XCTAssertTrue(pointing.contains("それはいつ払う？"))
+    }
+
     func testIsNoneDetection() {
         for text in ["なし", "なし。", " なし ", "・なし", ""] {
             XCTAssertTrue(Extractor.isNone(text), text)

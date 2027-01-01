@@ -3,15 +3,23 @@ import XCTest
 
 @MainActor
 final class ExtractViewModelTests: XCTestCase {
+    private let pageURL = "https://example.com/recipe/1"
     private let videoURL = "https://youtu.be/dQw4w9WgXcQ"
-    private let web = FakeWebFetcher()
+    private let web: FakeWebFetcher = {
+        let web = FakeWebFetcher()
+        web.result = .success(Transcript(title: "カレー", segments: ["玉ねぎを切る"]))
+        return web
+    }()
     private let speech = FakeSpeech()
 
     private func makeViewModel(
         llm: FakeLLM = FakeLLM(),
-        transcript: Result<Transcript, Error> = .success(Transcript(title: "カレー", segments: ["玉ねぎを切る"]))
+        transcript: Result<Transcript, Error>? = nil
     ) -> ExtractViewModel {
-        ExtractViewModel(llm: llm, youtube: FakeFetcher(result: transcript), web: web, speech: speech)
+        if let transcript {
+            web.result = transcript
+        }
+        return ExtractViewModel(llm: llm, web: web, speech: speech)
     }
 
     func testRequiresSourceAndInstructionToStart() {
@@ -19,7 +27,7 @@ final class ExtractViewModelTests: XCTestCase {
         XCTAssertFalse(vm.canStart)
         vm.urlText = "これは URL ではない"
         XCTAssertFalse(vm.canStart)
-        vm.urlText = videoURL
+        vm.urlText = pageURL
         XCTAssertTrue(vm.canStart)
         vm.instruction = "  "
         XCTAssertFalse(vm.canStart)
@@ -32,11 +40,11 @@ final class ExtractViewModelTests: XCTestCase {
         XCTAssertTrue(vm.canStart)
     }
 
-    func testExtractFromYouTubeURL() async {
+    func testExtractFromWebURL() async {
         let llm = FakeLLM()
         llm.streamHandler = { _ in ["【材料】\n・玉ねぎ"] }
         let vm = makeViewModel(llm: llm)
-        vm.urlText = videoURL
+        vm.urlText = pageURL
 
         vm.start()
         await waitUntil { vm.phase == .done }
@@ -50,8 +58,8 @@ final class ExtractViewModelTests: XCTestCase {
     func testTextInputIgnoresEnteredURL() async {
         let llm = FakeLLM()
         llm.streamHandler = { _ in ["完了"] }
-        let vm = makeViewModel(llm: llm, transcript: .failure(SourceError.noCaptions))
-        vm.urlText = videoURL
+        let vm = makeViewModel(llm: llm, transcript: .failure(SourceError.emptyPage))
+        vm.urlText = pageURL
         vm.pastedText = "貼り付けた字幕"
         vm.inputKind = .text
 
@@ -63,14 +71,14 @@ final class ExtractViewModelTests: XCTestCase {
     }
 
     func testSourceFailureSwitchesToTextInput() async {
-        let vm = makeViewModel(transcript: .failure(SourceError.noCaptions))
-        vm.urlText = videoURL
+        let vm = makeViewModel(transcript: .failure(SourceError.emptyPage))
+        vm.urlText = pageURL
         XCTAssertEqual(vm.inputKind, .url)
 
         vm.start()
         await waitUntil { if case .failed = vm.phase { return true } else { return false } }
 
-        XCTAssertEqual(vm.phase, .failed(SourceError.noCaptions.errorDescription ?? ""))
+        XCTAssertEqual(vm.phase, .failed(SourceError.emptyPage.errorDescription ?? ""))
         XCTAssertEqual(vm.inputKind, .text)
         XCTAssertTrue(vm.result.isEmpty)
     }
@@ -79,7 +87,7 @@ final class ExtractViewModelTests: XCTestCase {
         let llm = FakeLLM()
         llm.availability = .unavailable(.appleIntelligenceNotEnabled)
         let vm = makeViewModel(llm: llm)
-        vm.urlText = videoURL
+        vm.urlText = pageURL
 
         vm.start()
         await waitUntil { if case .failed = vm.phase { return true } else { return false } }
@@ -111,7 +119,7 @@ final class ExtractViewModelTests: XCTestCase {
         }
         let segments = (1...200).map { "長い字幕その\($0)行目の内容です。" }
         let vm = makeViewModel(llm: llm, transcript: .success(Transcript(segments: segments)))
-        vm.urlText = videoURL
+        vm.urlText = pageURL
 
         vm.start()
         await waitUntil { if case .reading = vm.phase { return true } else { return false } }
@@ -131,7 +139,7 @@ final class ExtractViewModelTests: XCTestCase {
         XCTAssertEqual(vm.source, .web(URL(string: "https://example.com/recipe/1")!))
 
         vm.urlText = videoURL
-        XCTAssertEqual(vm.source, .youtube("dQw4w9WgXcQ"))
+        XCTAssertNil(vm.source)
 
         let file = URL(fileURLWithPath: "/tmp/does-not-matter.mp4")
         vm.attach(file: file, displayName: "料理.mp4")
@@ -146,14 +154,150 @@ final class ExtractViewModelTests: XCTestCase {
 
     func testSwitchingInputKindPreservesStoredValues() {
         let vm = makeViewModel()
-        vm.urlText = videoURL
+        vm.urlText = pageURL
         vm.pastedText = "貼り付け"
 
-        XCTAssertEqual(vm.source, .youtube("dQw4w9WgXcQ"))
+        XCTAssertEqual(vm.source, .web(URL(string: pageURL)!))
         vm.inputKind = .text
         XCTAssertEqual(vm.source, .pasted("貼り付け"))
         vm.inputKind = .url
-        XCTAssertEqual(vm.source, .youtube("dQw4w9WgXcQ"))
+        XCTAssertEqual(vm.source, .web(URL(string: pageURL)!))
+    }
+
+    func testYouTubeAddressesAreGuidedAndNeverRequested() {
+        let addresses = [
+            videoURL,
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/@channel",
+            "https://m.youtube.com/playlist?list=PLabc",
+            "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
+        ]
+        for address in addresses {
+            let vm = makeViewModel()
+            vm.urlText = address
+
+            XCTAssertNotNil(vm.youtubePage, address)
+            XCTAssertNil(vm.source, address)
+            XCTAssertFalse(vm.canStart, address)
+            vm.start()
+            XCTAssertEqual(vm.phase, .idle, address)
+        }
+        XCTAssertTrue(web.requested.isEmpty)
+    }
+
+    func testGeminiReadsOneYouTubeVideoWhenAKeyIsSaved() async {
+        let llm = FakeLLM()
+        llm.streamHandler = { _ in ["【材料】\n・卵"] }
+        let video = FakeVideoReader()
+        let vm = ExtractViewModel(llm: llm, web: web, speech: speech, video: video)
+        let watchPage = URL(string: "https://www.youtube.com/watch?v=dQw4w9WgXcQ")!
+
+        vm.urlText = "https://www.youtube.com/@channel"
+        XCTAssertNil(vm.youtubeVideo)
+        XCTAssertNil(vm.source)
+
+        vm.urlText = videoURL
+        XCTAssertEqual(vm.youtubeVideo, watchPage)
+        XCTAssertEqual(vm.source, .youtube(watchPage))
+        video.isReady = false
+        XCTAssertNil(vm.source)
+        XCTAssertFalse(vm.canStart)
+        video.isReady = true
+
+        vm.start()
+        await waitUntil { vm.phase == .done }
+
+        XCTAssertEqual(vm.phase, .done)
+        XCTAssertEqual(vm.result, "【材料】\n・卵")
+        XCTAssertEqual(video.requested, [watchPage])
+        XCTAssertTrue(web.requested.isEmpty)
+        XCTAssertTrue(llm.streamPrompts.last?.contains("動画で話している内容") ?? false)
+        XCTAssertEqual(vm.history.first?.transcript.segments, ["動画で話している内容"])
+    }
+
+    func testRetryAfterAFailedExtractionDoesNotSendTheVideoAgain() async {
+        let llm = FakeLLM()
+        llm.streamError = LLMError.guardrail
+        let video = FakeVideoReader()
+        let vm = ExtractViewModel(llm: llm, web: web, speech: speech, video: video)
+        vm.urlText = videoURL
+
+        vm.start()
+        await waitUntil { !vm.isRunning }
+        guard case .failed = vm.phase else { return XCTFail("\(vm.phase)") }
+
+        llm.streamError = nil
+        llm.streamHandler = { _ in ["完了"] }
+        vm.start()
+        await waitUntil { vm.phase == .done }
+        XCTAssertEqual(vm.result, "完了")
+        XCTAssertEqual(video.requested.count, 1)
+
+        vm.newConversation()
+        vm.urlText = videoURL
+        vm.start()
+        await waitUntil { vm.phase == .done }
+        XCTAssertEqual(video.requested.count, 2)
+    }
+
+    func testAttachedFileDoesNotNameAVideoSession() async {
+        let llm = FakeLLM()
+        llm.streamHandler = { _ in ["完了"] }
+        let vm = ExtractViewModel(llm: llm, web: web, speech: speech, video: FakeVideoReader())
+        vm.attach(file: URL(fileURLWithPath: "/tmp/cooking.mp4"), displayName: "cooking.mp4")
+        vm.inputKind = .url
+        vm.urlText = videoURL
+
+        vm.start()
+        await waitUntil { vm.phase == .done }
+        XCTAssertEqual(vm.history.first?.title, videoURL)
+    }
+
+    func testStoppingWhileGeminiReadsReturnsToIdle() async {
+        final class SlowReader: YouTubeVideoReading {
+            let isReady = true
+            func transcript(of page: URL) async throws -> Transcript {
+                try await Task.sleep(for: .seconds(30))
+                return Transcript(segments: ["遅い"])
+            }
+        }
+        let vm = ExtractViewModel(llm: FakeLLM(), web: web, speech: speech, video: SlowReader())
+        vm.urlText = videoURL
+
+        vm.start()
+        await waitUntil { vm.progressText?.contains("Gemini") ?? false }
+        XCTAssertTrue(vm.isRunning)
+        vm.cancel()
+        XCTAssertEqual(vm.phase, .idle)
+        XCTAssertTrue(vm.history.isEmpty)
+    }
+
+    func testGeminiFailureIsShownAndKeepsTheURLTab() async {
+        let video = FakeVideoReader()
+        video.result = .failure(GeminiError.rateLimited)
+        let vm = ExtractViewModel(llm: FakeLLM(), web: web, speech: speech, video: video)
+        vm.urlText = videoURL
+
+        vm.start()
+        await waitUntil { !vm.isRunning }
+
+        XCTAssertEqual(vm.phase, .failed(GeminiError.rateLimited.errorDescription!))
+        XCTAssertEqual(vm.inputKind, .url)
+        XCTAssertTrue(vm.history.isEmpty)
+    }
+
+    func testYouTubeGuideOnlyForYouTubeAddressesOnTheURLTab() {
+        let vm = makeViewModel()
+        vm.urlText = "hello_world"
+        XCTAssertNil(vm.youtubePage)
+
+        vm.urlText = "https://notyoutube.com/watch?v=dQw4w9WgXcQ"
+        XCTAssertNil(vm.youtubePage)
+
+        vm.urlText = videoURL
+        XCTAssertEqual(vm.youtubePage, URL(string: "https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+        vm.inputKind = .text
+        XCTAssertNil(vm.youtubePage)
     }
 
     func testRemoveFileSwitchesBackToURL() {
@@ -281,7 +425,7 @@ final class ExtractViewModelTests: XCTestCase {
         vm.questionText = "一つ目"
         vm.ask()
         await waitUntil { vm.messages.count == 4 && !vm.isAnswering }
-        vm.questionText = "二つ目"
+        vm.questionText = "二つ目はそれとどう違う？"
         vm.ask()
         await waitUntil { vm.messages.count == 6 && !vm.isAnswering }
 
@@ -314,7 +458,7 @@ final class ExtractViewModelTests: XCTestCase {
         llm.streamHandler = { _ in ["初回の結果"] }
         let transcript = Transcript(segments: (1...200).map { "玉ねぎを切る手順\($0)。" })
         let vm = makeViewModel(llm: llm, transcript: .success(transcript))
-        vm.urlText = videoURL
+        vm.urlText = pageURL
         vm.start()
         await waitUntil { vm.hasConversation }
 
